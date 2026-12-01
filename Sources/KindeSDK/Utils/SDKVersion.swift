@@ -1,3 +1,3 @@
 struct SDKVersion {
-    static let versionString = "2.0.0"
+    static let versionString = "1.7.0"
 }

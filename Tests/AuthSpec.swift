@@ -144,7 +144,7 @@ final class SDKVersionRefreshTests: XCTestCase {
         let parameters = try XCTUnwrap(components.queryItems)
         XCTAssertEqual(parameters.first { $0.name == "grant_type" }?.value, "refresh_token")
         XCTAssertEqual(parameters.first { $0.name == "refresh_token" }?.value, "refresh-token")
-        XCTAssertEqual(parameters.first { $0.name == "Kinde-SDK" }?.value, "Swift/2.0.0")
+        XCTAssertEqual(parameters.first { $0.name == "Kinde-SDK" }?.value, "Swift/1.7.0")
 
         let cachedToken = try await auth.getToken(desiredToken: .accessToken)
         XCTAssertEqual(cachedToken, "refreshed-token")
