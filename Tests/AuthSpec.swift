@@ -6,15 +6,21 @@ import Foundation
 import XCTest
 
 private final class TokenRefreshTestRepository: AuthStateRepository {
-    private let testState: OIDAuthState
+    private let testState: OIDAuthState?
+    private(set) var clearWasCalled = false
 
-    init(state: OIDAuthState) {
+    init(state: OIDAuthState? = nil) {
         testState = state
         super.init(key: "unused", logger: nil)
     }
 
     override var state: OIDAuthState? {
         testState
+    }
+
+    override func clear() -> Bool {
+        clearWasCalled = true
+        return true
     }
 }
 
@@ -67,6 +73,70 @@ private final class TokenRefreshTestURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+final class AuthorizationFlowCompletionGateTests: XCTestCase {
+    func testDoesNotStoreFlowWhenCompletionHappensBeforeFactoryReturns() {
+        let gate = AuthorizationFlowCompletionGate()
+        gate.markCompleted()
+
+        var storedFlow = false
+        gate.performIfPending {
+            storedFlow = true
+        }
+
+        XCTAssertFalse(storedFlow)
+    }
+
+    func testStoresFlowWhileAuthorizationIsPending() {
+        let gate = AuthorizationFlowCompletionGate()
+
+        var storedFlow = false
+        gate.performIfPending {
+            storedFlow = true
+        }
+
+        XCTAssertTrue(storedFlow)
+    }
+}
+
+final class AuthorizationFlowErrorTests: XCTestCase {
+    func testBrowserPresentationFailurePreservesSavedAuthenticationState() {
+        let repository = TokenRefreshTestRepository()
+        let auth = makeAuth(repository: repository)
+        let callback = auth.authorizationFlowCallback { _ in }
+        let error = NSError(
+            domain: OIDGeneralErrorDomain,
+            code: OIDErrorCode.safariOpenError.rawValue
+        )
+
+        callback(nil, error)
+
+        XCTAssertFalse(repository.clearWasCalled)
+    }
+
+    func testOtherNonCancellationFailuresStillClearSavedAuthenticationState() {
+        let repository = TokenRefreshTestRepository()
+        let auth = makeAuth(repository: repository)
+        let callback = auth.authorizationFlowCallback { _ in }
+
+        callback(nil, NSError(domain: "test", code: 1))
+
+        XCTAssertTrue(repository.clearWasCalled)
+    }
+
+    private func makeAuth(repository: AuthStateRepository) -> Auth {
+        let redirect = "testapp:/callback"
+        let config = Config(
+            issuer: "https://auth.example.com",
+            clientId: "test-client",
+            redirectUri: redirect,
+            postLogoutRedirectUri: redirect,
+            scope: "openid",
+            audience: nil
+        )
+        return Auth(config: config, authStateRepository: repository, logger: DefaultLogger())
+    }
 }
 
 final class SDKVersionRefreshTests: XCTestCase {
