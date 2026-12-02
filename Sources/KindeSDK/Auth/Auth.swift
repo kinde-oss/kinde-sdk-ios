@@ -9,9 +9,9 @@ import UIKit
 public final class Auth {
     @Atomic private var currentAuthorizationFlow: OIDExternalUserAgentSession?
 
-    private let config: Config
-    private let authStateRepository: AuthStateRepository
-    private let logger: LoggerProtocol
+    let config: Config
+    let authStateRepository: AuthStateRepository
+    let logger: LoggerProtocol
     private var privateAuthSession: Bool = false
     
     // MARK: - Service Properties
