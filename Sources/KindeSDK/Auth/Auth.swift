@@ -4,6 +4,24 @@ import os.log
 import UIKit
 #endif
 
+final class AuthorizationFlowCompletionGate {
+    private let lock = NSLock()
+    private var isCompleted = false
+
+    func markCompleted() {
+        lock.lock()
+        defer { lock.unlock() }
+        isCompleted = true
+    }
+
+    func performIfPending(_ action: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isCompleted else { return }
+        action()
+    }
+}
+
 /// The Kinde authentication service
 @available(iOS 13.0, *)
 public final class Auth {
@@ -489,13 +507,18 @@ public final class Auth {
                         }
                     })
 
-                    currentAuthorizationFlow = OIDAuthState.authState(byPresenting: request,
-                                                                      presenting: viewController,
-                                                                      prefersEphemeralSession: privateAuthSession,
-                                                                      callback: { authState, error in
+                    let completionGate = AuthorizationFlowCompletionGate()
+                    let authorizationFlow = OIDAuthState.authState(byPresenting: request,
+                                                                   presenting: viewController,
+                                                                   prefersEphemeralSession: privateAuthSession,
+                                                                   callback: { authState, error in
+                        completionGate.markCompleted()
                         timer.invalidate()
                         flowCallback(authState, error)
                     })
+                    completionGate.performIfPending {
+                        currentAuthorizationFlow = authorizationFlow
+                    }
                 }
             }
         }
@@ -621,12 +644,13 @@ public final class Auth {
     }
 
     /// Callback to complete the current authorization flow
-    private func authorizationFlowCallback(then completion: @escaping (Result<Bool, Error>) -> Void) -> (OIDAuthState?, Error?) -> Void {
+    func authorizationFlowCallback(then completion: @escaping (Result<Bool, Error>) -> Void) -> (OIDAuthState?, Error?) -> Void {
         return { authState, error in
             self.currentAuthorizationFlow = nil
             if let error = error {
                 self.logger.error(message: "Failed to finish authentication flow: \(error.localizedDescription)")
-                if !self.isAuthorizationFlowCancellationError(error) {
+                if !self.isAuthorizationFlowCancellationError(error)
+                    && !self.isAuthorizationFlowPresentationError(error) {
                     _ = self.authStateRepository.clear()
                 }
                 return completion(.failure(error))
@@ -660,6 +684,12 @@ public final class Auth {
         || errorCode == OIDErrorCode.programCanceledAuthorizationFlow.rawValue
     }
     
+    private func isAuthorizationFlowPresentationError(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == OIDGeneralErrorDomain
+            && error.code == OIDErrorCode.safariOpenError.rawValue
+    }
+
     /// Is the given error the result of user cancellation of an authorization flow
     public func isUserCancellationErrorCode(_ error: Error) -> Bool {
         let error = error as NSError
