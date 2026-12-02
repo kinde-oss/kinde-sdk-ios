@@ -78,33 +78,43 @@ extension Auth {
         parameters["code_challenge_method"] = OIDOAuthorizationRequestCodeChallengeMethodS256
         parameters["nonce"] = nonce
 
-        let code = try await service.authorizationCode(parameters: parameters)
+        // With DPoP on, the whole sign-in is bound to the install's key: both requests and the code exchange
+        let dpop = config.useDPoP == true ? self.dpop : nil
+        let authorization = try await service.authorizationCode(parameters: parameters, dpop: dpop)
 
-        let authorizationResponse = OIDAuthorizationResponse(request: request, parameters: ["code": code as NSString])
-        guard let tokenRequest = authorizationResponse.tokenExchangeRequest() else {
-            throw AuthError.notAuthenticated
-        }
-        let tokenResponse: OIDTokenResponse = try await withCheckedThrowingContinuation { continuation in
-            OIDAuthorizationService.perform(tokenRequest, originalAuthorizationResponse: authorizationResponse) { response, error in
-                if let response = response {
-                    continuation.resume(returning: response)
-                } else {
-                    self.logger.error(message: "Failed to exchange the authorization code: \(error?.localizedDescription ?? "no response")")
-                    continuation.resume(throwing: error ?? AuthError.notAuthenticated)
+        let authorizationResponse = OIDAuthorizationResponse(request: request,
+                                                             parameters: ["code": authorization.code as NSString])
+        let authState: OIDAuthState
+        if dpop != nil {
+            authState = try await exchangeCodeWithDPoP(authorizationResponse, nonce: authorization.dpopNonce)
+        } else {
+            guard let tokenRequest = authorizationResponse.tokenExchangeRequest() else {
+                throw AuthError.notAuthenticated
+            }
+            let tokenResponse: OIDTokenResponse = try await withCheckedThrowingContinuation { continuation in
+                OIDAuthorizationService.perform(tokenRequest, originalAuthorizationResponse: authorizationResponse) { response, error in
+                    if let response = response {
+                        continuation.resume(returning: response)
+                    } else {
+                        self.logger.error(message: "Failed to exchange the authorization code: \(error?.localizedDescription ?? "no response")")
+                        continuation.resume(throwing: error ?? AuthError.notAuthenticated)
+                    }
                 }
             }
+            authState = OIDAuthState(authorizationResponse: authorizationResponse, tokenResponse: tokenResponse)
         }
 
-        let authState = OIDAuthState(authorizationResponse: authorizationResponse, tokenResponse: tokenResponse)
         if !authStateRepository.setState(authState) {
             throw AuthError.failedToSaveState
         }
     }
 
     func registerPasskey(service: NativePasskeyService) async throws -> RegisteredPasskey {
+        // A bound access token is sent with the DPoP scheme and a proof
+        let isBound = authStateRepository.state.map(isDPoPBound) ?? false
         return try await service.registerPasskey(accessToken: {
             try await self.getToken(desiredToken: .accessToken)
-        })
+        }, dpop: isBound ? dpop : nil)
     }
 
     private func passkeyService() throws -> NativePasskeyService {
@@ -114,7 +124,7 @@ extension Auth {
         }
         return NativePasskeyService(baseUrl: issuerUrl,
                                     clientId: config.clientId,
-                                    session: .shared,
+                                    session: dpopURLSession,
                                     authorizer: SystemPasskeyAuthorizer())
     }
 }
