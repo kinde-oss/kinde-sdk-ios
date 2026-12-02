@@ -8,6 +8,7 @@ extension Auth {
     ///
     /// Throws `PasskeyError.redirectToWeb` when the sign-in needs a step the app can't show,
     /// such as MFA or choosing an organization. Fall back to `login()` then.
+    /// Throws `AuthError.authFlowAlreadyInProgress` while another sign-in is in progress.
     /// - Parameters:
     ///   - orgCode: The organization to sign in to
     ///   - lang: The language to use
@@ -18,12 +19,20 @@ extension Auth {
     /// Add a passkey to the signed-in user's account.
     ///
     /// The access token needs the scope `passkeys:register`, no audience, and a sign-in within the last 10 minutes.
+    ///
+    /// Before iOS 17.4 the system can't be told which passkeys the user already has,
+    /// so it doesn't refuse to create another passkey on a device that holds one.
     /// - Returns: The passkey that was saved
     public func registerPasskey() async throws -> RegisteredPasskey {
         return try await registerPasskey(service: try passkeyService())
     }
 
     func loginWithPasskey(orgCode: String, lang: String, service: NativePasskeyService) async throws {
+        guard beginPasskeySignIn() else {
+            throw AuthError.authFlowAlreadyInProgress
+        }
+        defer { endPasskeySignIn() }
+
         guard let issuerUrl = config.getIssuerUrl(), let redirectUrl = config.getRedirectUrl() else {
             logger.error(message: "Failed to get issuer or redirect URL")
             throw AuthError.configuration
@@ -93,8 +102,9 @@ extension Auth {
     }
 
     func registerPasskey(service: NativePasskeyService) async throws -> RegisteredPasskey {
-        let accessToken: String = try await getToken(desiredToken: .accessToken)
-        return try await service.registerPasskey(accessToken: accessToken)
+        return try await service.registerPasskey(accessToken: {
+            try await self.getToken(desiredToken: .accessToken)
+        })
     }
 
     private func passkeyService() throws -> NativePasskeyService {

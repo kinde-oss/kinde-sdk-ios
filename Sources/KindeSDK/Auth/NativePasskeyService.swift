@@ -115,10 +115,11 @@ final class NativePasskeyService {
     // MARK: - Registration
 
     /// Get the creation options, run the passkey prompt, then verify and save the passkey
-    /// - Parameter accessToken: The signed-in user's access token
-    func registerPasskey(accessToken: String) async throws -> RegisteredPasskey {
+    /// - Parameter accessToken: Gives the signed-in user's current access token. It is asked for before each call,
+    ///   because the token can expire while the passkey prompt is open.
+    func registerPasskey(accessToken: () async throws -> String) async throws -> RegisteredPasskey {
         let optionsUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/options")
-        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: accessToken)
+        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken())
         guard (200 ... 299).contains(optionsStatus) else {
             throw Self.registrationError(data: optionsData, statusCode: optionsStatus)
         }
@@ -157,7 +158,7 @@ final class NativePasskeyService {
             ] as [String: Any]
         ]
         let verifyUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/verify")
-        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: accessToken)
+        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken())
         guard (200 ... 299).contains(verifyStatus) else {
             throw Self.registrationError(data: verifyData, statusCode: verifyStatus)
         }

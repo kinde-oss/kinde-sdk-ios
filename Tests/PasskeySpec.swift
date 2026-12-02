@@ -78,9 +78,11 @@ final class FakePasskeyAuthorizer: PasskeyAuthorizing {
     var assertionOptions: [PasskeyAssertionOptions] = []
     var creationOptions: [PasskeyCreationOptions] = []
     var error: Error?
+    var duringAssertion: (() async -> Void)?
 
     func assertion(options: PasskeyAssertionOptions) async throws -> PasskeyAssertionResult {
         assertionOptions.append(options)
+        await duringAssertion?()
         if let error = error { throw error }
         return PasskeyAssertionResult(credentialId: Data([0xFB, 0xFF, 0xFE]),
                                       clientDataJSON: Data("client-data".utf8),
@@ -279,7 +281,7 @@ class PasskeySpec: AsyncSpec {
                         : (200, optionsResponse)
                 }
 
-                let passkey = try await service.registerPasskey(accessToken: "access-token")
+                let passkey = try await service.registerPasskey(accessToken: { "access-token" })
 
                 expect(passkey).to(equal(RegisteredPasskey(id: "pk_1", credentialDeviceType: "multi_device", credentialBackedUp: true)))
                 let sent = PasskeyStubURLProtocol.sent
@@ -315,12 +317,27 @@ class PasskeySpec: AsyncSpec {
                 ]))
             }
 
+            it("asks for the access token again before verifying") {
+                PasskeyStubURLProtocol.reset { sent in
+                    isVerify(sent)
+                        ? (201, #"{"id":"pk_1","credential_device_type":"single_device","credential_backed_up":false}"#)
+                        : (200, optionsResponse)
+                }
+                var tokens = ["token-1", "token-2"]
+
+                _ = try await service.registerPasskey(accessToken: { tokens.removeFirst() })
+
+                let sent = PasskeyStubURLProtocol.sent
+                expect(sent.map { $0.request.value(forHTTPHeaderField: "Authorization") })
+                    .to(equal(["Bearer token-1", "Bearer token-2"]))
+            }
+
             it("throws the registration error code from the options call without showing the prompt") {
                 PasskeyStubURLProtocol.reset { _ in
                     (403, #"{"errors":[{"code":"REAUTHENTICATION_REQUIRED","message":"Sign in again"}]}"#)
                 }
 
-                let error = await thrownError { _ = try await service.registerPasskey(accessToken: "access-token") }
+                let error = await thrownError { _ = try await service.registerPasskey(accessToken: { "access-token" }) }
 
                 expect(error as? PasskeyError).to(equal(.server(code: "REAUTHENTICATION_REQUIRED",
                                                                  description: "Sign in again",
@@ -333,7 +350,7 @@ class PasskeySpec: AsyncSpec {
                 PasskeyStubURLProtocol.reset { _ in (200, optionsResponse) }
                 authorizer.error = PasskeyError.cancelled
 
-                let error = await thrownError { _ = try await service.registerPasskey(accessToken: "access-token") }
+                let error = await thrownError { _ = try await service.registerPasskey(accessToken: { "access-token" }) }
 
                 expect(error as? PasskeyError).to(equal(.cancelled))
                 expect(PasskeyStubURLProtocol.sent.count).to(equal(1))
@@ -346,7 +363,7 @@ class PasskeySpec: AsyncSpec {
                         : (200, optionsResponse)
                 }
 
-                let error = await thrownError { _ = try await service.registerPasskey(accessToken: "access-token") }
+                let error = await thrownError { _ = try await service.registerPasskey(accessToken: { "access-token" }) }
 
                 expect(error as? PasskeyError).to(equal(.server(code: "CREDENTIAL_EXISTS",
                                                                  description: "Already registered",
@@ -356,7 +373,7 @@ class PasskeySpec: AsyncSpec {
             it("throws a server error without a code when throttled") {
                 PasskeyStubURLProtocol.reset { _ in (429, "") }
 
-                let error = await thrownError { _ = try await service.registerPasskey(accessToken: "access-token") }
+                let error = await thrownError { _ = try await service.registerPasskey(accessToken: { "access-token" }) }
 
                 expect(error as? PasskeyError).to(equal(.server(code: nil, description: nil, statusCode: 429)))
             }
@@ -364,7 +381,7 @@ class PasskeySpec: AsyncSpec {
             it("throws invalidResponse when the options are incomplete") {
                 PasskeyStubURLProtocol.reset { _ in (200, #"{"registration_session":"reg-1","public_key":{}}"#) }
 
-                let error = await thrownError { _ = try await service.registerPasskey(accessToken: "access-token") }
+                let error = await thrownError { _ = try await service.registerPasskey(accessToken: { "access-token" }) }
 
                 expect(error as? PasskeyError).to(equal(.invalidResponse))
                 expect(authorizer.creationOptions).to(beEmpty())
@@ -481,6 +498,40 @@ class PasskeySpec: AsyncSpec {
                 expect(auth.isAuthenticated()).to(beTrue())
                 expect(auth.getUserDetails()?.email).to(equal("jo@example.com"))
                 _ = await auth.logout()
+            }
+
+            it("refuses a second passkey sign-in while one is in progress, and allows one afterwards") {
+                PasskeyStubURLProtocol.reset { sent in
+                    let path = sent.request.url?.path ?? ""
+                    if path.hasSuffix("/.well-known/openid-configuration") {
+                        return (200, """
+                        {"issuer":"\(issuer)","authorization_endpoint":"\(issuer)/oauth2/auth",
+                         "token_endpoint":"\(issuer)/oauth2/token","jwks_uri":"\(issuer)/.well-known/jwks",
+                         "response_types_supported":["code"],"subject_types_supported":["public"],
+                         "id_token_signing_alg_values_supported":["RS256"]}
+                        """)
+                    }
+                    return isFinish(sent) ? (403, #"{"error":"redirect_to_web"}"#) : (403, challengeResponse)
+                }
+                let auth = makeAuth()
+                var second: Error?
+                authorizer.duringAssertion = {
+                    authorizer.duringAssertion = nil
+                    second = await thrownError { try await auth.loginWithPasskey(orgCode: "", lang: "", service: service) }
+                }
+
+                let first = await thrownError { try await auth.loginWithPasskey(orgCode: "", lang: "", service: service) }
+
+                guard case .some(AuthError.authFlowAlreadyInProgress) = second else {
+                    fail("expected AuthError.authFlowAlreadyInProgress, got \(String(describing: second))")
+                    return
+                }
+                expect(first as? PasskeyError).to(equal(.redirectToWeb))
+                expect(authorizer.assertionOptions.count).to(equal(1))
+
+                let third = await thrownError { try await auth.loginWithPasskey(orgCode: "", lang: "", service: service) }
+                expect(third as? PasskeyError).to(equal(.redirectToWeb))
+                expect(authorizer.assertionOptions.count).to(equal(2))
             }
 
             it("does not exchange a code when the sign-in needs the browser") {

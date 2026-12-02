@@ -37,6 +37,8 @@ final class SystemPasskeyAuthorizer: PasskeyAuthorizing {
         if let displayName = options.userDisplayName {
             request.displayName = displayName
         }
+        // Earlier systems have no way to exclude credentials. The list also names passkeys on the user's
+        // other devices, so it can't be used to refuse the registration here.
         if #available(iOS 17.4, *), !options.excludeCredentials.isEmpty {
             request.excludedCredentials = options.excludeCredentials.map {
                 ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0)

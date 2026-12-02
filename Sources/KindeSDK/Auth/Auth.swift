@@ -13,6 +13,8 @@ public final class Auth {
     let authStateRepository: AuthStateRepository
     let logger: LoggerProtocol
     private var privateAuthSession: Bool = false
+    private let signInLock = NSLock()
+    private var passkeySignInInProgress = false
     
     // MARK: - Service Properties
     
@@ -31,6 +33,23 @@ public final class Auth {
         self.logger = logger
     }
     
+    /// Claim the sign-in for a passkey sign-in. Fails while a browser or passkey sign-in is in progress.
+    func beginPasskeySignIn() -> Bool {
+        signInLock.lock()
+        defer { signInLock.unlock() }
+        guard !passkeySignInInProgress, currentAuthorizationFlow == nil else {
+            return false
+        }
+        passkeySignInInProgress = true
+        return true
+    }
+
+    func endPasskeySignIn() {
+        signInLock.lock()
+        defer { signInLock.unlock() }
+        passkeySignInInProgress = false
+    }
+
     /// Is the user authenticated as of the last use of authentication state?
     public func isAuthorized() -> Bool {
         return authStateRepository.state?.isAuthorized ?? false
@@ -469,7 +488,9 @@ public final class Auth {
 
             Task {
                 await MainActor.run {
-                    if currentAuthorizationFlow != nil {
+                    signInLock.lock()
+                    defer { signInLock.unlock() }
+                    if currentAuthorizationFlow != nil || passkeySignInInProgress {
                         resumeOnce(.failure(AuthError.authFlowAlreadyInProgress))
                         return
                     }
