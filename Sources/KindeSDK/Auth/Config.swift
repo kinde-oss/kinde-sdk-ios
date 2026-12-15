@@ -9,10 +9,13 @@ public struct Config: Decodable {
     let scope: String
     let audience: String?
     let authorizationFlowTimeout: TimeInterval?
+    /// Bind the user's tokens to a key that never leaves the device (DPoP). Off unless set to `true`.
+    let useDPoP: Bool?
     
     public init(issuer: String, clientId: String, redirectUri: String,
                 postLogoutRedirectUri: String, scope: String, audience: String?,
-                authorizationFlowTimeout: TimeInterval? = nil) {
+                authorizationFlowTimeout: TimeInterval? = nil,
+                useDPoP: Bool? = nil) {
         self.issuer = issuer
         self.clientId = clientId
         self.redirectUri = redirectUri
@@ -20,6 +23,7 @@ public struct Config: Decodable {
         self.scope = scope
         self.audience = audience
         self.authorizationFlowTimeout = authorizationFlowTimeout
+        self.useDPoP = useDPoP
     }
 
     private static let defaultAuthorizationFlowTimeout: TimeInterval = 120
@@ -110,6 +114,7 @@ public struct Config: Decodable {
                       postLogoutRedirectUri: postLogoutRedirectUri,
                       scope: scope,
                       audience: audience,
-                      authorizationFlowTimeout: timeout)
+                      authorizationFlowTimeout: timeout,
+                      useDPoP: values["UseDPoP"] as? Bool)
     }
 }

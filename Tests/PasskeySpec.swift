@@ -28,10 +28,13 @@ final class PasskeyStubURLProtocol: URLProtocol {
     static let lock = NSLock()
     static var sent: [Sent] = []
     static var handler: ((Sent) -> (Int, String))?
+    /// Extra response headers, by the position of the request (0 for the first one sent)
+    static var responseHeaders: ((Int) -> [String: String])?
 
     static func reset(_ handler: @escaping (Sent) -> (Int, String)) {
         lock.lock(); defer { lock.unlock() }
         sent = []
+        responseHeaders = nil
         self.handler = handler
     }
 
@@ -59,12 +62,15 @@ final class PasskeyStubURLProtocol: URLProtocol {
         let sent = Sent(request: request, body: body)
         Self.lock.lock()
         Self.sent.append(sent)
+        let index = Self.sent.count - 1
         let handler = Self.handler
+        let extraHeaders = Self.responseHeaders?(index) ?? [:]
         Self.lock.unlock()
 
         let (status, text) = handler?(sent) ?? (500, "")
+        let headers = ["Content-Type": "application/json"].merging(extraHeaders) { _, new in new }
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Type": "application/json"])!
+                                       headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(text.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -158,9 +164,10 @@ class PasskeySpec: AsyncSpec {
                     isFinish(sent) ? (200, #"{"authorization_code":"code-1"}"#) : (403, challengeResponse)
                 }
 
-                let code = try await service.authorizationCode(parameters: startParameters)
+                let authorization = try await service.authorizationCode(parameters: startParameters)
 
-                expect(code).to(equal("code-1"))
+                expect(authorization.code).to(equal("code-1"))
+                expect(authorization.dpopNonce).to(beNil())
                 let sent = PasskeyStubURLProtocol.sent
                 expect(sent.count).to(equal(2))
 

@@ -33,6 +33,16 @@ public final class Auth {
     private var privateAuthSession: Bool = false
     private let signInLock = NSLock()
     private var passkeySignInInProgress = false
+
+    // MARK: - DPoP
+
+    var dpopKeyProvider: DPoPKeyProviding = KeychainDPoPKeyProvider()
+    var dpopNonceStore = DPoPNonceStore()
+    var dpopURLSession: URLSession = .shared
+    let dpopRefreshLock = NSLock()
+    var dpopRefreshTask: Task<Void, Error>?
+    /// The state `dpopRefreshTask` refreshes
+    var dpopRefreshState: OIDAuthState?
     
     // MARK: - Service Properties
     
@@ -417,6 +427,7 @@ public final class Auth {
     public func logout() async -> Bool {
         // There is no logout endpoint configured; simply clear the local auth state
         let cleared = authStateRepository.clear()
+        dpopNonceStore.clear()
         return cleared
     }
     
@@ -529,10 +540,9 @@ public final class Auth {
                     })
 
                     let completionGate = AuthorizationFlowCompletionGate()
-                    let authorizationFlow = OIDAuthState.authState(byPresenting: request,
-                                                                   presenting: viewController,
-                                                                   prefersEphemeralSession: privateAuthSession,
-                                                                   callback: { authState, error in
+                    let authorizationFlow = presentAuthorizationFlow(request: request,
+                                                                     viewController: viewController,
+                                                                     callback: { authState, error in
                         completionGate.markCompleted()
                         timer.invalidate()
                         flowCallback(authState, error)
@@ -540,6 +550,35 @@ public final class Auth {
                     completionGate.performIfPending {
                         currentAuthorizationFlow = authorizationFlow
                     }
+                }
+            }
+        }
+    }
+
+    /// Present the browser sign-in and exchange the code. With DPoP on, the exchange carries a proof,
+    /// so the SDK does it instead of AppAuth.
+    private func presentAuthorizationFlow(request: OIDAuthorizationRequest,
+                                          viewController: UIViewController,
+                                          callback: @escaping (OIDAuthState?, Error?) -> Void) -> OIDExternalUserAgentSession? {
+        guard config.useDPoP == true else {
+            return OIDAuthState.authState(byPresenting: request,
+                                          presenting: viewController,
+                                          prefersEphemeralSession: privateAuthSession,
+                                          callback: callback)
+        }
+        return OIDAuthorizationService.present(request,
+                                               presenting: viewController,
+                                               prefersEphemeralSession: privateAuthSession) { authorizationResponse, error in
+            guard let authorizationResponse = authorizationResponse else {
+                callback(nil, error)
+                return
+            }
+            Task {
+                do {
+                    let authState = try await self.exchangeBrowserCodeWithDPoP(authorizationResponse)
+                    await MainActor.run { callback(authState, nil) }
+                } catch {
+                    await MainActor.run { callback(nil, error) }
                 }
             }
         }
@@ -756,6 +795,10 @@ public final class Auth {
             return nil
         }
         
+        if isDPoPBound(authState) {
+            return try await freshDPoPTokens(authState)
+        }
+
         let params = ["Kinde-SDK": "Swift/\(SDKVersion.versionString)"]
         return try await withCheckedThrowingContinuation { continuation in
             authState.performAction(freshTokens: { (accessToken, idToken, error1) in

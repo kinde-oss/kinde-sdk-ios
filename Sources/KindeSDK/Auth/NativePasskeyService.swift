@@ -34,6 +34,14 @@ struct PasskeyRegistrationResult {
     let attestationObject: Data
 }
 
+/// The result of a native sign-in
+struct NativeAuthorization {
+    /// The authorization code to exchange for tokens
+    let code: String
+    /// The `DPoP-Nonce` for the code exchange, when the sign-in is bound to a DPoP key
+    let dpopNonce: String?
+}
+
 /// Runs the platform's passkey prompt
 @available(iOS 16.0, *)
 protocol PasskeyAuthorizing {
@@ -59,12 +67,13 @@ final class NativePasskeyService {
     // MARK: - Sign-in
 
     /// Start the sign-in, run the passkey prompt and finish the sign-in
-    /// - Parameter parameters: The authorization parameters, as for `/oauth2/auth`
-    /// - Returns: The authorization code to exchange for tokens
-    func authorizationCode(parameters: [String: String]) async throws -> String {
+    /// - Parameters:
+    ///   - parameters: The authorization parameters, as for `/oauth2/auth`
+    ///   - dpop: When given, both requests carry a DPoP proof, which binds the sign-in to the install's key
+    func authorizationCode(parameters: [String: String], dpop: DPoPContext? = nil) async throws -> NativeAuthorization {
         let url = baseUrl.appendingPathComponent("oauth2/authorize_challenge")
 
-        let (startJson, startStatus) = try await post(url: url, form: parameters)
+        let (startJson, startStatus, startNonce) = try await post(url: url, form: parameters, dpop: dpop, nonce: nil)
         guard startStatus == 403, startJson["error"] as? String == "insufficient_authorization" else {
             throw Self.signInError(json: startJson, statusCode: startStatus)
         }
@@ -101,25 +110,29 @@ final class NativePasskeyService {
         ]
         let credentialJson = String(decoding: try JSONSerialization.data(withJSONObject: credential), as: UTF8.self)
 
-        let (finishJson, finishStatus) = try await post(url: url, form: [
+        // The finish proof carries the nonce of the start's answer
+        let (finishJson, finishStatus, finishNonce) = try await post(url: url, form: [
             "client_id": clientId,
             "auth_session": authSession,
             "webauthn_assertion": credentialJson
-        ])
+        ], dpop: dpop, nonce: startNonce)
         guard finishStatus == 200, let code = finishJson["authorization_code"] as? String, !code.isEmpty else {
             throw Self.signInError(json: finishJson, statusCode: finishStatus)
         }
-        return code
+        return NativeAuthorization(code: code, dpopNonce: finishNonce)
     }
 
     // MARK: - Registration
 
     /// Get the creation options, run the passkey prompt, then verify and save the passkey
-    /// - Parameter accessToken: Gives the signed-in user's current access token. It is asked for before each call,
-    ///   because the token can expire while the passkey prompt is open.
-    func registerPasskey(accessToken: () async throws -> String) async throws -> RegisteredPasskey {
+    /// - Parameters:
+    ///   - accessToken: Gives the signed-in user's current access token. It is asked for before each call,
+    ///     because the token can expire while the passkey prompt is open.
+    ///   - dpop: Given when the access token is bound to the install's DPoP key. It is asked for with each token.
+    func registerPasskey(accessToken: () async throws -> String,
+                         dpop: @autoclosure () -> DPoPContext? = nil) async throws -> RegisteredPasskey {
         let optionsUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/options")
-        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken())
+        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop())
         guard (200 ... 299).contains(optionsStatus) else {
             throw Self.registrationError(data: optionsData, statusCode: optionsStatus)
         }
@@ -158,7 +171,7 @@ final class NativePasskeyService {
             ] as [String: Any]
         ]
         let verifyUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/verify")
-        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken())
+        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken(), dpop: dpop())
         guard (200 ... 299).contains(verifyStatus) else {
             throw Self.registrationError(data: verifyData, statusCode: verifyStatus)
         }
@@ -171,36 +184,57 @@ final class NativePasskeyService {
 
     // MARK: - Requests
 
-    private func post(url: URL, form: [String: String]) async throws -> (json: [String: Any], statusCode: Int) {
+    private func post(url: URL, form: [String: String], dpop: DPoPContext?, nonce: String?) async throws
+        -> (json: [String: Any], statusCode: Int, dpopNonce: String?) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = Data(Self.formEncode(form).utf8)
 
-        let (data, statusCode) = try await send(request)
-        guard let json = Self.jsonObject(data) else {
-            throw Self.signInError(json: [:], statusCode: statusCode)
+        let data: Data
+        let response: HTTPURLResponse
+        if let dpop = dpop {
+            (data, response) = try await dpop.send(request,
+                                                   using: session,
+                                                   audience: .auth,
+                                                   nonce: nonce,
+                                                   isNonceRefusal: DPoPContext.isOAuthNonceRefusal)
+        } else {
+            (data, response) = try await send(request)
         }
-        return (json, statusCode)
+        guard let json = Self.jsonObject(data) else {
+            throw Self.signInError(json: [:], statusCode: response.statusCode)
+        }
+        return (json, response.statusCode, response.value(forHTTPHeaderField: DPoPContext.nonceHeader))
     }
 
-    private func post(url: URL, json: [String: Any], accessToken: String) async throws -> (data: Data, statusCode: Int) {
+    private func post(url: URL, json: [String: Any], accessToken: String, dpop: DPoPContext?) async throws
+        -> (data: Data, statusCode: Int) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("\(dpop == nil ? "Bearer" : "DPoP") \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONSerialization.data(withJSONObject: json)
-        return try await send(request)
+        guard let dpop = dpop else {
+            let (data, response) = try await send(request)
+            return (data, response.statusCode)
+        }
+        let (data, response) = try await dpop.send(request,
+                                                   using: session,
+                                                   audience: .accountAPI,
+                                                   accessToken: accessToken,
+                                                   isNonceRefusal: DPoPContext.isAccountAPINonceRefusal)
+        return (data, response.statusCode)
     }
 
-    private func send(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
+    private func send(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw PasskeyError.invalidResponse
         }
-        return (data, httpResponse.statusCode)
+        return (data, httpResponse)
     }
 
     // MARK: - Errors
@@ -250,17 +284,10 @@ final class NativePasskeyService {
     }
 
     static func base64urlEncode(_ data: Data) -> String {
-        return data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        return Base64URL.encode(data)
     }
 
     static func base64urlDecode(_ value: String) -> Data? {
-        let base64 = value
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let padded = base64.padding(toLength: ((base64.count + 3) / 4) * 4, withPad: "=", startingAt: 0)
-        return Data(base64Encoded: padded)
+        return Base64URL.decode(value)
     }
 }
