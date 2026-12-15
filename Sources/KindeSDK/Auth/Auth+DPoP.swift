@@ -57,28 +57,36 @@ extension Auth {
         return expirationDate.timeIntervalSinceNow > 60
     }
 
-    /// The refresh in progress, or a new one. Only one refresh runs at a time, as each uses the refresh token up.
+    /// The refresh of this state in progress, or a new one. Only one refresh runs at a time,
+    /// as each uses the refresh token up.
     private func dpopRefresh(_ authState: OIDAuthState) -> Task<Void, Error> {
         dpopRefreshLock.lock()
         defer { dpopRefreshLock.unlock() }
-        if let task = dpopRefreshTask {
+        if let task = dpopRefreshTask, dpopRefreshState === authState {
             return task
         }
+        // A refresh in progress for another state, one a sign-in has since replaced, finishes first
+        let previous = dpopRefreshTask
         let task = Task {
-            defer { self.clearDPoPRefresh() }
+            _ = try? await previous?.value
+            defer { self.clearDPoPRefresh(of: authState) }
             // A refresh that finished while this one was being started has already done the work
             if !self.isAccessTokenFresh(authState) {
                 try await self.refreshDPoPTokens(authState)
             }
         }
         dpopRefreshTask = task
+        dpopRefreshState = authState
         return task
     }
 
-    private func clearDPoPRefresh() {
+    private func clearDPoPRefresh(of authState: OIDAuthState) {
         dpopRefreshLock.lock()
         defer { dpopRefreshLock.unlock() }
-        dpopRefreshTask = nil
+        if dpopRefreshState === authState {
+            dpopRefreshTask = nil
+            dpopRefreshState = nil
+        }
     }
 
     private func refreshDPoPTokens(_ authState: OIDAuthState) async throws {

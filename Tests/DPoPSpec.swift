@@ -168,13 +168,13 @@ class DPoPSpec: AsyncSpec {
         }
 
         /// A signed-in state whose access token is about to expire
-        func expiringState(tokenType: String) -> OIDAuthState {
+        func expiringState(tokenType: String, refreshToken: String = "refresh-1") -> OIDAuthState {
             let response = authorizationResponse()
             let tokenResponse = OIDTokenResponse(request: response.tokenExchangeRequest()!, parameters: [
                 "access_token": "access-1" as NSString,
                 "token_type": tokenType as NSString,
                 "expires_in": NSNumber(value: 1),
-                "refresh_token": "refresh-1" as NSString
+                "refresh_token": refreshToken as NSString
             ])
             return OIDAuthState(authorizationResponse: response, tokenResponse: tokenResponse)
         }
@@ -500,6 +500,26 @@ class DPoPSpec: AsyncSpec {
                 expect(PasskeyStubURLProtocol.sent.count).to(equal(1))
             }
 
+            it("refreshes a state of its own while another state's refresh is in progress") {
+                PasskeyStubURLProtocol.reset { sent in
+                    // Keep the first refresh in flight until the second state asks for its tokens
+                    if sent.form["refresh_token"] == "refresh-a" { Thread.sleep(forTimeInterval: 0.5) }
+                    return (200, tokenResponse(accessToken: "access-for-\(sent.form["refresh_token"] ?? "")"))
+                }
+                let replaced = expiringState(tokenType: "DPoP", refreshToken: "refresh-a")
+                let current = expiringState(tokenType: "DPoP", refreshToken: "refresh-b")
+                let auth = makeAuth(useDPoP: true)
+
+                let first = Task { try await auth.freshDPoPTokens(replaced) }
+                await expect(PasskeyStubURLProtocol.sent.count).toEventually(equal(1))
+                let tokens = try await auth.freshDPoPTokens(current)
+
+                expect(tokens.accessToken).to(equal("access-for-refresh-b"))
+                let firstTokens = try await first.value
+                expect(firstTokens.accessToken).to(equal("access-for-refresh-a"))
+                expect(PasskeyStubURLProtocol.sent.map { $0.form["refresh_token"] }).to(equal(["refresh-a", "refresh-b"]))
+            }
+
             it("ends the session when the refresh token is refused") {
                 PasskeyStubURLProtocol.reset { _ in (400, #"{"error":"invalid_grant"}"#) }
                 let state = expiringState(tokenType: "DPoP")
@@ -588,6 +608,36 @@ class DPoPSpec: AsyncSpec {
                 expect(verifies.count).to(equal(2))
                 expect(verifies.map { $0.json["registration_session"] as? String }).to(equal(["reg-1", "reg-1"]))
                 expect(DecodedProof(verifies.last)?.nonce).to(equal("api-2"))
+            }
+
+            it("sends each call's token with its own scheme when a sign-in replaces the tokens in between") {
+                func state(_ tokenType: String, _ accessToken: String) -> OIDAuthState {
+                    let response = authorizationResponse()
+                    let tokenResponse = OIDTokenResponse(request: response.tokenExchangeRequest()!, parameters: [
+                        "access_token": accessToken as NSString,
+                        "token_type": tokenType as NSString,
+                        "expires_in": NSNumber(value: 3600)
+                    ])
+                    return OIDAuthState(authorizationResponse: response, tokenResponse: tokenResponse)
+                }
+                let repository = InMemoryAuthStateRepository(state: state("Bearer", "access-1"))
+                let bound = state("DPoP", "access-2")
+                PasskeyStubURLProtocol.reset { request in
+                    guard path(request).hasSuffix("/verify") else {
+                        // A sign-in finishes while the passkey prompt is open
+                        _ = repository.setState(bound)
+                        return (200, optionsResponse)
+                    }
+                    return (201, registered)
+                }
+                let auth = makeAuth(useDPoP: true, repository: repository)
+
+                _ = try await auth.registerPasskey(service: service)
+
+                let calls = PasskeyStubURLProtocol.sent
+                expect(calls.map { $0.request.value(forHTTPHeaderField: "Authorization") })
+                    .to(equal(["Bearer access-1", "DPoP access-2"]))
+                expect(calls.map { $0.request.value(forHTTPHeaderField: "DPoP") != nil }).to(equal([false, true]))
             }
 
             it("uses the DPoP scheme from Auth only when the signed-in tokens are bound") {

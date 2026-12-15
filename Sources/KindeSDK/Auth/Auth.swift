@@ -41,6 +41,8 @@ public final class Auth {
     var dpopURLSession: URLSession = .shared
     let dpopRefreshLock = NSLock()
     var dpopRefreshTask: Task<Void, Error>?
+    /// The state `dpopRefreshTask` refreshes
+    var dpopRefreshState: OIDAuthState?
     
     // MARK: - Service Properties
     

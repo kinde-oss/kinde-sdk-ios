@@ -128,10 +128,11 @@ final class NativePasskeyService {
     /// - Parameters:
     ///   - accessToken: Gives the signed-in user's current access token. It is asked for before each call,
     ///     because the token can expire while the passkey prompt is open.
-    ///   - dpop: Given when the access token is bound to the install's DPoP key
-    func registerPasskey(accessToken: () async throws -> String, dpop: DPoPContext? = nil) async throws -> RegisteredPasskey {
+    ///   - dpop: Given when the access token is bound to the install's DPoP key. It is asked for with each token.
+    func registerPasskey(accessToken: () async throws -> String,
+                         dpop: @autoclosure () -> DPoPContext? = nil) async throws -> RegisteredPasskey {
         let optionsUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/options")
-        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop)
+        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop())
         guard (200 ... 299).contains(optionsStatus) else {
             throw Self.registrationError(data: optionsData, statusCode: optionsStatus)
         }
@@ -170,7 +171,7 @@ final class NativePasskeyService {
             ] as [String: Any]
         ]
         let verifyUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/verify")
-        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken(), dpop: dpop)
+        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken(), dpop: dpop())
         guard (200 ... 299).contains(verifyStatus) else {
             throw Self.registrationError(data: verifyData, statusCode: verifyStatus)
         }

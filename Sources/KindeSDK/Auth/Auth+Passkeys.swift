@@ -110,11 +110,11 @@ extension Auth {
     }
 
     func registerPasskey(service: NativePasskeyService) async throws -> RegisteredPasskey {
-        // A bound access token is sent with the DPoP scheme and a proof
-        let isBound = authStateRepository.state.map(isDPoPBound) ?? false
+        // A bound access token is sent with the DPoP scheme and a proof. This is looked at for each call,
+        // as a sign-in can replace the tokens while the passkey prompt is open.
         return try await service.registerPasskey(accessToken: {
             try await self.getToken(desiredToken: .accessToken)
-        }, dpop: isBound ? dpop : nil)
+        }, dpop: (self.authStateRepository.state.map(self.isDPoPBound) ?? false) ? self.dpop : nil)
     }
 
     private func passkeyService() throws -> NativePasskeyService {
