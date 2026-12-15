@@ -43,6 +43,24 @@ public final class Auth {
     var dpopRefreshTask: Task<Void, Error>?
     /// The state `dpopRefreshTask` refreshes
     var dpopRefreshState: OIDAuthState?
+
+    // MARK: - App attestation
+
+    var appAttestProvider: AppAttestProviding = SystemAppAttestProvider()
+    var appAttestationStore = AppAttestationStore()
+    private let appAttestationLock = NSLock()
+    private var appAttestationManager: AppAttestationManager?
+    private var hasMadeAppAttestation = false
+    /// Attests the install's key, when the configuration turns app attestation on
+    var appAttestation: AppAttestationManager? {
+        appAttestationLock.lock()
+        defer { appAttestationLock.unlock() }
+        if !hasMadeAppAttestation {
+            appAttestationManager = makeAppAttestation()
+            hasMadeAppAttestation = true
+        }
+        return appAttestationManager
+    }
     
     // MARK: - Service Properties
     
@@ -496,6 +514,8 @@ public final class Auth {
     #if canImport(UIKit)
 
     private func runCurrentAuthorizationFlow(request: OIDAuthorizationRequest, viewController: UIViewController) async throws -> Bool {
+        // The install attests before the browser opens, so the tokens of this sign-in belong to an attested key
+        await prepareAppAttestation()
         return try await withCheckedThrowingContinuation { continuation in
             let resumeLock = NSLock()
             var hasResumed = false
@@ -560,7 +580,7 @@ public final class Auth {
     private func presentAuthorizationFlow(request: OIDAuthorizationRequest,
                                           viewController: UIViewController,
                                           callback: @escaping (OIDAuthState?, Error?) -> Void) -> OIDExternalUserAgentSession? {
-        guard config.useDPoP == true else {
+        guard config.bindsTokens else {
             return OIDAuthState.authState(byPresenting: request,
                                           presenting: viewController,
                                           prefersEphemeralSession: privateAuthSession,
@@ -722,7 +742,10 @@ public final class Auth {
                 return completion(.failure(AuthError.notAuthenticated))
             }
             
-            let shouldPreserveState = self.isAuthenticated() && self.hasMatchingEmail(in: authState)
+            // The same user signing in again keeps the session they have, unless the new tokens are bound
+            // to the install's DPoP key and the kept ones aren't, or the other way round
+            let hasSameBinding = self.authStateRepository.state.map { self.isDPoPBound($0) == self.isDPoPBound(authState) } ?? false
+            let shouldPreserveState = self.isAuthenticated() && self.hasMatchingEmail(in: authState) && hasSameBinding
             let saved = shouldPreserveState ? true : self.authStateRepository.setState(authState)
             
             if !saved {

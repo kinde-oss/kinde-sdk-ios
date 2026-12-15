@@ -26,6 +26,7 @@
 		9A51C0332F90000100A1B2C3 /* DPoPContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0232F90000100A1B2C3 /* DPoPContext.swift */; };
 		9A51C0322F90000100A1B2C3 /* DPoPProof.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0222F90000100A1B2C3 /* DPoPProof.swift */; };
 		9A51C0312F90000100A1B2C3 /* DPoPKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0212F90000100A1B2C3 /* DPoPKey.swift */; };
+		9A51C0362F90000100A1B2C3 /* AppAttestation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0262F90000100A1B2C3 /* AppAttestation.swift */; };
 		9A51C0142F90000100A1B2C3 /* Auth+Passkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0042F90000100A1B2C3 /* Auth+Passkeys.swift */; };
 		9A51C0132F90000100A1B2C3 /* SystemPasskeyAuthorizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0032F90000100A1B2C3 /* SystemPasskeyAuthorizer.swift */; };
 		9A51C0122F90000100A1B2C3 /* NativePasskeyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0022F90000100A1B2C3 /* NativePasskeyService.swift */; };
@@ -70,6 +71,7 @@
 		8D2C2E2A2FE721B600966387 /* KindeURLInterceptorSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D2C2E292FE721B600966387 /* KindeURLInterceptorSpec.swift */; };
 		8D6DE2E32EE0F34000476C3F /* EntitlementsSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D6DE2E22EE0F34000476C3F /* EntitlementsSpec.swift */; };
 		9A51C0352F90000100A1B2C3 /* DPoPSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0252F90000100A1B2C3 /* DPoPSpec.swift */; };
+		9A51C0372F90000100A1B2C3 /* AppAttestationSpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0272F90000100A1B2C3 /* AppAttestationSpec.swift */; };
 		9A51C0162F90000100A1B2C3 /* PasskeySpec.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A51C0062F90000100A1B2C3 /* PasskeySpec.swift */; };
 		8DAC08FA2F8290760097898E /* Prompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DAC08F92F8290760097898E /* Prompt.swift */; };
 		8DC0920A2EFFB8B500A59AE5 /* AnyCodable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC092092EFFB8B500A59AE5 /* AnyCodable.swift */; };
@@ -125,6 +127,7 @@
 		9A51C0232F90000100A1B2C3 /* DPoPContext.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DPoPContext.swift; sourceTree = "<group>"; };
 		9A51C0222F90000100A1B2C3 /* DPoPProof.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DPoPProof.swift; sourceTree = "<group>"; };
 		9A51C0212F90000100A1B2C3 /* DPoPKey.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DPoPKey.swift; sourceTree = "<group>"; };
+		9A51C0262F90000100A1B2C3 /* AppAttestation.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppAttestation.swift; sourceTree = "<group>"; };
 		9A51C0042F90000100A1B2C3 /* Auth+Passkeys.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "Auth+Passkeys.swift"; sourceTree = "<group>"; };
 		9A51C0032F90000100A1B2C3 /* SystemPasskeyAuthorizer.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = SystemPasskeyAuthorizer.swift; sourceTree = "<group>"; };
 		9A51C0022F90000100A1B2C3 /* NativePasskeyService.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = NativePasskeyService.swift; sourceTree = "<group>"; };
@@ -162,6 +165,7 @@
 		8D2C2E292FE721B600966387 /* KindeURLInterceptorSpec.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KindeURLInterceptorSpec.swift; sourceTree = "<group>"; };
 		8D6DE2E22EE0F34000476C3F /* EntitlementsSpec.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = EntitlementsSpec.swift; sourceTree = "<group>"; };
 		9A51C0252F90000100A1B2C3 /* DPoPSpec.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = DPoPSpec.swift; sourceTree = "<group>"; };
+		9A51C0272F90000100A1B2C3 /* AppAttestationSpec.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AppAttestationSpec.swift; sourceTree = "<group>"; };
 		9A51C0062F90000100A1B2C3 /* PasskeySpec.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PasskeySpec.swift; sourceTree = "<group>"; };
 		8DAC08F92F8290760097898E /* Prompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prompt.swift; sourceTree = "<group>"; };
 		8DC092092EFFB8B500A59AE5 /* AnyCodable.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = AnyCodable.swift; sourceTree = "<group>"; };
@@ -253,6 +257,7 @@
 				3B41B1B12A0E5F8500EFD9E4 /* ConfigSpec.swift */,
 				8D6DE2E22EE0F34000476C3F /* EntitlementsSpec.swift */,
 				9A51C0252F90000100A1B2C3 /* DPoPSpec.swift */,
+				9A51C0272F90000100A1B2C3 /* AppAttestationSpec.swift */,
 				9A51C0062F90000100A1B2C3 /* PasskeySpec.swift */,
 			);
 			path = Tests;
@@ -311,6 +316,7 @@
 				9A51C0232F90000100A1B2C3 /* DPoPContext.swift */,
 				9A51C0222F90000100A1B2C3 /* DPoPProof.swift */,
 				9A51C0212F90000100A1B2C3 /* DPoPKey.swift */,
+				9A51C0262F90000100A1B2C3 /* AppAttestation.swift */,
 				9A51C0042F90000100A1B2C3 /* Auth+Passkeys.swift */,
 				9A51C0032F90000100A1B2C3 /* SystemPasskeyAuthorizer.swift */,
 				9A51C0022F90000100A1B2C3 /* NativePasskeyService.swift */,
@@ -554,6 +560,7 @@
 				9A51C0332F90000100A1B2C3 /* DPoPContext.swift in Sources */,
 				9A51C0322F90000100A1B2C3 /* DPoPProof.swift in Sources */,
 				9A51C0312F90000100A1B2C3 /* DPoPKey.swift in Sources */,
+				9A51C0362F90000100A1B2C3 /* AppAttestation.swift in Sources */,
 				9A51C0142F90000100A1B2C3 /* Auth+Passkeys.swift in Sources */,
 				9A51C0132F90000100A1B2C3 /* SystemPasskeyAuthorizer.swift in Sources */,
 				9A51C0122F90000100A1B2C3 /* NativePasskeyService.swift in Sources */,
@@ -580,6 +587,7 @@
 			files = (
 				8D6DE2E32EE0F34000476C3F /* EntitlementsSpec.swift in Sources */,
 				9A51C0352F90000100A1B2C3 /* DPoPSpec.swift in Sources */,
+				9A51C0372F90000100A1B2C3 /* AppAttestationSpec.swift in Sources */,
 				9A51C0162F90000100A1B2C3 /* PasskeySpec.swift in Sources */,
 				8D2C2E262FE6FDDF00966387 /* APIsSpec.swift in Sources */,
 				3B41B1B32A0E5F8500EFD9E4 /* StringJWTTokenDecodeSpec.swift in Sources */,

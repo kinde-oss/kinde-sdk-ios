@@ -47,6 +47,8 @@ struct DPoPKey {
 /// Gives the install's DPoP key
 protocol DPoPKeyProviding {
     func key() throws -> DPoPKey
+    /// Discard the key. The next `key()` makes a new one.
+    func reset() throws
 }
 
 /// Creates the DPoP key once per install and keeps it on this device.
@@ -76,6 +78,17 @@ final class KeychainDPoPKeyProvider: DPoPKeyProviding {
         try store(representation)
         cached = key
         return key
+    }
+
+    func reset() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status),
+                          userInfo: [NSLocalizedDescriptionKey: "Failed to discard the DPoP key"])
+        }
+        cached = nil
     }
 
     private static func create() throws -> (DPoPKey, Data) {
