@@ -48,7 +48,8 @@ extension Auth {
         return authState.lastTokenResponse?.tokenType?.lowercased() == "dpop"
     }
 
-    /// Exchange an authorization code for tokens bound to the install's DPoP key
+    /// Exchange an authorization code for tokens bound to the install's DPoP key.
+    /// A refusal over app attestation is thrown as `AppAttestationError`, as from the sign-in's other requests.
     /// - Parameter nonce: The DPoP nonce to use. When `nil`, the latest nonce kept for the sign-in endpoints is used
     func exchangeCodeWithDPoP(_ authorizationResponse: OIDAuthorizationResponse, nonce: String? = nil) async throws -> OIDAuthState {
         guard let tokenRequest = authorizationResponse.tokenExchangeRequest() else {
@@ -57,7 +58,8 @@ extension Auth {
         let tokenResponse = try await dpop.performTokenRequest(tokenRequest,
                                                                using: dpopURLSession,
                                                                nonce: nonce,
-                                                               authorizationResponse: authorizationResponse)
+                                                               authorizationResponse: authorizationResponse,
+                                                               throwsAttestationRefusals: true)
         return OIDAuthState(authorizationResponse: authorizationResponse, tokenResponse: tokenResponse)
     }
 

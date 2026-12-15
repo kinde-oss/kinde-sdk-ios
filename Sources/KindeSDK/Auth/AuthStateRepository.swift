@@ -77,6 +77,11 @@ class AuthStateRepository: NSObject {
 /// OIDAuthState changed state handling
 extension AuthStateRepository: OIDAuthStateChangeDelegate, OIDAuthStateErrorDelegate {
     public func didChange(_ state: OIDAuthState) {
+        // A state that a sign-in or a logout has since replaced isn't saved over the current one
+        guard state === self.state else {
+            self.logger?.debug(message: "Ignored a change to a replaced authState")
+            return
+        }
         let updated = self.setState(state)
         if updated {
             self.logger?.debug(message: "Updated authState after change")
@@ -86,6 +91,10 @@ extension AuthStateRepository: OIDAuthStateChangeDelegate, OIDAuthStateErrorDele
     }
 
     public func authState(_ state: OIDAuthState, didEncounterAuthorizationError error: Error) {
+        guard state === self.state else {
+            self.logger?.debug(message: "Ignored an error of a replaced authState")
+            return
+        }
         let updated = self.setState(state)
         if updated {
             self.logger?.debug(message: "Updated authState after change due to error \(error.localizedDescription)")

@@ -117,7 +117,7 @@ final class NativePasskeyService {
         ]
         // An attested app also signs the sign-in's nonce with its App Attest key
         var hasAppAttestAssertion = false
-        if let startNonce = startNonce, let fields = try await dpop?.attestation?.assertionFields(challenge: startNonce) {
+        if let startNonce = startNonce, let fields = await dpop?.attestation?.assertionFields(challenge: startNonce) {
             finishForm.merge(fields) { _, new in new }
             hasAppAttestAssertion = true
         }
@@ -185,7 +185,7 @@ final class NativePasskeyService {
         let verifyDPoP = dpop()
         // An attested app also signs the passkey's challenge with its App Attest key
         var hasAppAttestAssertion = false
-        if let fields = try await verifyDPoP?.attestation?.assertionFields(challenge: challengeString) {
+        if let fields = await verifyDPoP?.attestation?.assertionFields(challenge: challengeString) {
             body.merge(fields) { _, new in new }
             hasAppAttestAssertion = true
         }

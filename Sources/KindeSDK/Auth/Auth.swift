@@ -742,7 +742,10 @@ public final class Auth {
                 return completion(.failure(AuthError.notAuthenticated))
             }
             
-            let shouldPreserveState = self.isAuthenticated() && self.hasMatchingEmail(in: authState)
+            // The same user signing in again keeps the session they have, unless the new tokens are bound
+            // to the install's DPoP key and the kept ones aren't, or the other way round
+            let hasSameBinding = self.authStateRepository.state.map { self.isDPoPBound($0) == self.isDPoPBound(authState) } ?? false
+            let shouldPreserveState = self.isAuthenticated() && self.hasMatchingEmail(in: authState) && hasSameBinding
             let saved = shouldPreserveState ? true : self.authStateRepository.setState(authState)
             
             if !saved {

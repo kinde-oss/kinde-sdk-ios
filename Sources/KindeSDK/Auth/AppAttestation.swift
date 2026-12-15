@@ -51,15 +51,8 @@ enum AppAttestationRefusal: Equatable {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return nil
         }
-        if let error = json["error"] as? String {
-            let reason = json["kinde_reason"] as? String
-            if error == "use_fresh_attestation" || error == "invalid_client_attestation" {
-                return (error, reason)
-            }
-            if error == "invalid_grant", let reason = reason, keyReasons.contains(reason) {
-                return (error, reason)
-            }
-            return nil
+        if json["error"] is String {
+            return oauthDetails(json)
         }
         // The Account API names the reason in the WWW-Authenticate header
         guard let code = (json["errors"] as? [[String: Any]])?.first?["code"] as? String,
@@ -71,6 +64,21 @@ enum AppAttestationRefusal: Equatable {
             return ("use_fresh_attestation", parameters["kinde_reason"])
         }
         return (code, parameters["kinde_reason"])
+    }
+
+    /// What an error response of Kinde's sign-in endpoints says about app attestation
+    static func oauthDetails(_ json: [String: Any]) -> (error: String, reason: String?)? {
+        guard let error = json["error"] as? String else {
+            return nil
+        }
+        let reason = json["kinde_reason"] as? String
+        if error == "use_fresh_attestation" || error == "invalid_client_attestation" {
+            return (error, reason)
+        }
+        if error == "invalid_grant", let reason = reason, keyReasons.contains(reason) {
+            return (error, reason)
+        }
+        return nil
     }
 
     static func of(_ data: Data, _ response: HTTPURLResponse) -> AppAttestationRefusal? {
@@ -243,40 +251,60 @@ final class AppAttestationManager {
     /// - Parameter replacing: A client attestation Kinde has just refused. A fresh one is fetched unless that
     ///   has already happened.
     func clientAttestation(replacing refused: String? = nil) async -> String? {
-        return try? await serialized { () -> String? in
+        return await attestationToSend(replacing: refused)?.value
+    }
+
+    /// The client attestation to send, with the App Attest key it is for
+    func attestationToSend(replacing refused: String? = nil) async -> (value: String, keyId: String)? {
+        let state = try? await serialized { () -> AppAttestationState? in
             guard let state = self.currentState else {
                 return nil
             }
             if let clientAttestation = state.clientAttestation, clientAttestation != refused,
                let refreshAt = state.refreshAt, self.now() < refreshAt {
-                return clientAttestation
+                return state
             }
             if let notBefore = self.notBefore, self.now() < notBefore {
-                return state.clientAttestation
+                return state
             }
             do {
-                return try await self.fetchClientAttestation(state)?.clientAttestation
+                return try await self.fetchClientAttestation(state)
             } catch {
                 // A failure here never signs the user out: the request goes out with what the install has
                 self.log("Failed to get a fresh client attestation: \(error.localizedDescription)")
-                return self.currentState?.clientAttestation
+                return self.currentState
             }
         }
+        guard let state = state, let value = state.clientAttestation else {
+            return nil
+        }
+        return (value, state.keyId)
     }
 
-    /// The form fields of an App Attest assertion over a challenge. `nil` when the install has no key.
-    func assertionFields(challenge: String) async throws -> [String: String]? {
-        return try await serialized { () -> [String: String]? in
+    /// The form fields of an App Attest assertion over a challenge. `nil` when the install has no key,
+    /// or the assertion can't be made: the request then goes out without one, and Kinde refuses it
+    /// if the application requires attestation.
+    func assertionFields(challenge: String) async -> [String: String]? {
+        return try? await serialized { () -> [String: String]? in
             guard let state = self.currentState else {
                 return nil
             }
-            return try await self.assertion(keyId: state.keyId, challenge: challenge)
+            do {
+                return try await self.assertion(keyId: state.keyId, challenge: challenge)
+            } catch {
+                self.log("Failed to make an App Attest assertion: \(error.localizedDescription)")
+                return nil
+            }
         }
     }
 
     /// Forget the install's key. The next `prepare()` attests a new one.
-    func forget() async {
+    /// - Parameter keyId: The key Kinde refused. When the install has a newer key by now, that one is kept
+    func forget(keyId: String? = nil) async {
         _ = try? await serialized {
+            if let keyId = keyId, let current = self.store.state?.keyId, current != keyId {
+                return
+            }
             self.store.state = nil
             self.store.pendingKey = nil
         }
@@ -415,8 +443,23 @@ final class AppAttestationManager {
         guard response.statusCode == 429 || response.statusCode == 503 else {
             return
         }
-        let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 60
+        let seconds = Self.retryAfter(response.value(forHTTPHeaderField: "Retry-After"), now: now()) ?? 60
         notBefore = now().addingTimeInterval(seconds)
+    }
+
+    /// The seconds a `Retry-After` asks to wait: it holds either a number of seconds or an HTTP date
+    static func retryAfter(_ value: String?, now: Date) -> TimeInterval? {
+        guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else {
+            return nil
+        }
+        if let seconds = TimeInterval(value) {
+            return seconds >= 0 && seconds.isFinite ? seconds : nil
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter.date(from: value).map { max(0, $0.timeIntervalSince(now)) }
     }
 
     // MARK: - Getting a fresh client attestation
@@ -471,9 +514,13 @@ final class AppAttestationManager {
         throw lastError
     }
 
-    /// Ask Kinde for the handle of a key that is already registered
+    /// Ask Kinde for the handle of a key that is already registered.
+    /// - Returns: `nil` when Kinde says the key isn't registered. Throws when Kinde can't say for now.
     private func registeredKeyHandle(keyId: String) async throws -> String? {
-        let (json, _) = try await post("keys", form: ["client_id": clientId, "platform": "ios", "key_id": keyId])
+        let (json, response) = try await post("keys", form: ["client_id": clientId, "platform": "ios", "key_id": keyId])
+        if response.statusCode == 429 || response.statusCode >= 500 {
+            throw Self.error(json, response)
+        }
         guard json["kinde_reason"] as? String == "key_already_registered" else {
             return nil
         }

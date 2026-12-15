@@ -61,7 +61,7 @@ struct DPoPContext {
         guard let url = request.url else {
             throw AuthError.invalidURL
         }
-        var clientAttestation = await attestation?.clientAttestation()
+        var clientAttestation = await attestation?.attestationToSend()
         var hasRetriedClientAttestation = !canResend
         let key = try keyProvider.key()
         var nonce = nonce ?? nonces.nonce(for: audience)
@@ -69,7 +69,7 @@ struct DPoPContext {
         while true {
             var request = request
             if let clientAttestation = clientAttestation {
-                request.setValue(clientAttestation, forHTTPHeaderField: Self.clientAttestationHeader)
+                request.setValue(clientAttestation.value, forHTTPHeaderField: Self.clientAttestationHeader)
             }
             request.setValue(try DPoPProof.make(key: key,
                                                 method: request.httpMethod ?? "POST",
@@ -95,11 +95,12 @@ struct DPoPContext {
                 case .useFresh where !hasRetriedClientAttestation:
                     hasRetriedClientAttestation = true
                     // Without a key any more, the request goes out once more without a client attestation
-                    clientAttestation = await attestation.clientAttestation(replacing: refused)
+                    clientAttestation = await attestation.attestationToSend(replacing: refused.value)
                     nonce = nextNonce ?? nonce
                     continue
                 case .keyUnusable:
-                    await attestation.forget()
+                    // Only the key this request was sent for: the install may have a newer one by now
+                    await attestation.forget(keyId: refused.keyId)
                 default:
                     break
                 }
@@ -127,10 +128,12 @@ struct DPoPContext {
     /// - Parameters:
     ///   - nonce: The DPoP nonce to use. When `nil`, the latest nonce kept for the sign-in endpoints is used
     ///   - authorizationResponse: For a code exchange, the authorization response the code came from
+    ///   - throwsAttestationRefusals: Throw a refusal over app attestation as `AppAttestationError`
     func performTokenRequest(_ tokenRequest: OIDTokenRequest,
                              using session: URLSession,
                              nonce: String? = nil,
-                             authorizationResponse: OIDAuthorizationResponse? = nil) async throws -> OIDTokenResponse {
+                             authorizationResponse: OIDAuthorizationResponse? = nil,
+                             throwsAttestationRefusals: Bool = false) async throws -> OIDTokenResponse {
         let (data, response) = try await send(tokenRequest.urlRequest(),
                                               using: session,
                                               audience: .auth,
@@ -138,6 +141,13 @@ struct DPoPContext {
                                               isNonceRefusal: Self.isOAuthNonceRefusal)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: NSObject & NSCopying]
         guard response.statusCode == 200, let parameters = json else {
+            if throwsAttestationRefusals, attestation != nil, let json = json,
+               let (error, reason) = AppAttestationRefusal.oauthDetails(json) {
+                throw AppAttestationError.server(error: error,
+                                                 reason: reason,
+                                                 description: json["error_description"] as? String,
+                                                 statusCode: response.statusCode)
+            }
             if let json = json, json["error"] is String {
                 throw OIDErrorUtilities.oAuthError(withDomain: OIDOAuthTokenErrorDomain,
                                                    oAuthResponse: json,

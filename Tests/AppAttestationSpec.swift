@@ -58,7 +58,13 @@ private final class FakeAppAttest: AppAttestProviding {
         return Data("attestation-of-\(keyId)".utf8)
     }
 
+    /// When set, no assertion can be made
+    var assertionError: Error?
+
     func generateAssertion(_ keyId: String, clientDataHash: Data) async throws -> Data {
+        if let assertionError = assertionError {
+            throw assertionError
+        }
         asserted.append((keyId, clientDataHash))
         return Data("assertion-\(asserted.count)".utf8)
     }
@@ -140,7 +146,7 @@ class AppAttestationSpec: AsyncSpec {
                                        assertionChallengeExpiresAt: Date().addingTimeInterval(refreshIn + 660))
         }
 
-        func makeManager(hasBoundSession: Bool = false) -> AppAttestationManager {
+        func makeManager(hasBoundSession: Bool = false, now: @escaping () -> Date = Date.init) -> AppAttestationManager {
             return AppAttestationManager(baseUrl: URL(string: issuer)!,
                                          clientId: "test-client-id",
                                          provider: appAttest,
@@ -148,7 +154,8 @@ class AppAttestationSpec: AsyncSpec {
                                          dpop: { DPoPContext(keyProvider: keyProvider, nonces: nonces) },
                                          session: { session },
                                          hasBoundSession: { hasBoundSession },
-                                         log: { _ in })
+                                         log: { _ in },
+                                         now: now)
         }
 
         func makeAuth(repository: AuthStateRepository = InMemoryAuthStateRepository()) -> Auth {
@@ -180,7 +187,7 @@ class AppAttestationSpec: AsyncSpec {
             ].joined(separator: ".")
         }
 
-        func signedInState(tokenType: String, expiresIn: Int) -> OIDAuthState {
+        func signedInState(tokenType: String, expiresIn: Int, email: String? = nil) -> OIDAuthState {
             let configuration = OIDServiceConfiguration(authorizationEndpoint: URL(string: "\(issuer)/oauth2/auth")!,
                                                         tokenEndpoint: URL(string: "\(issuer)/oauth2/token")!,
                                                         issuer: URL(string: issuer)!)
@@ -191,12 +198,17 @@ class AppAttestationSpec: AsyncSpec {
                                                   responseType: OIDResponseTypeCode,
                                                   additionalParameters: nil)
             let response = OIDAuthorizationResponse(request: request, parameters: ["code": "code-1" as NSString])
-            let tokenResponse = OIDTokenResponse(request: response.tokenExchangeRequest()!, parameters: [
+            var parameters: [String: NSObject & NSCopying] = [
                 "access_token": "access-1" as NSString,
                 "token_type": tokenType as NSString,
                 "expires_in": NSNumber(value: expiresIn),
                 "refresh_token": "refresh-1" as NSString
-            ])
+            ]
+            if let email = email {
+                let claims = Base64URL.encode(try! JSONSerialization.data(withJSONObject: ["email": email]))
+                parameters["id_token"] = "e30.\(claims).signature" as NSString
+            }
+            let tokenResponse = OIDTokenResponse(request: response.tokenExchangeRequest()!, parameters: parameters)
             return OIDAuthState(authorizationResponse: response, tokenResponse: tokenResponse)
         }
 
@@ -348,13 +360,31 @@ class AppAttestationSpec: AsyncSpec {
             it("waits for Retry-After before asking Kinde again") {
                 PasskeyStubURLProtocol.reset { _ in (429, "{}") }
                 PasskeyStubURLProtocol.responseHeaders = { _ in ["Retry-After": "120"] }
-                let manager = makeManager()
+                var clock = Date()
+                let manager = makeManager(now: { clock })
 
                 _ = await thrownError { try await manager.prepare() }
-                let second = await thrownError { try await manager.prepare() }
+                // Longer than the wait used when Kinde names none
+                clock = clock.addingTimeInterval(61)
+                let early = await thrownError { try await manager.prepare() }
 
-                expect(second).toNot(beNil())
+                expect(early).toNot(beNil())
                 expect(PasskeyStubURLProtocol.sent.count).to(equal(1))
+
+                clock = clock.addingTimeInterval(60)
+                _ = await thrownError { try await manager.prepare() }
+
+                expect(PasskeyStubURLProtocol.sent.count).to(equal(2))
+            }
+
+            it("reads a Retry-After given as seconds or as a date") {
+                let now = Date(timeIntervalSince1970: 1_445_412_480) // Wed, 21 Oct 2015 07:28:00 GMT
+                expect(AppAttestationManager.retryAfter("120", now: now)).to(equal(120))
+                expect(AppAttestationManager.retryAfter("Wed, 21 Oct 2015 07:31:00 GMT", now: now)).to(equal(180))
+                expect(AppAttestationManager.retryAfter("Wed, 21 Oct 2015 07:00:00 GMT", now: now)).to(equal(0))
+                expect(AppAttestationManager.retryAfter("soon", now: now)).to(beNil())
+                expect(AppAttestationManager.retryAfter("-5", now: now)).to(beNil())
+                expect(AppAttestationManager.retryAfter(nil, now: now)).to(beNil())
             }
 
             it("keeps the handle of a key that is already registered") {
@@ -507,6 +537,21 @@ class AppAttestationSpec: AsyncSpec {
                 expect(store.state).to(beNil())
             }
 
+            it("keeps the key when Kinde can't say for now whether it is registered") {
+                store.state = keptState(refreshIn: -1)
+                PasskeyStubURLProtocol.reset { sent in
+                    path(sent).hasSuffix("/keys")
+                        ? (503, "")
+                        : (400, refusal("invalid_attestation_evidence", "key_handle_invalid"))
+                }
+
+                let kept = await makeManager().clientAttestation()
+
+                expect(kept).to(equal("ca-0"))
+                expect(store.state?.keyId).to(equal("key-0"))
+                expect(store.state?.keyHandle).to(equal("handle-0"))
+            }
+
             it("keeps the key and the kept attestation when Kinde is over its limit") {
                 store.state = keptState(refreshIn: -1)
                 PasskeyStubURLProtocol.reset { _ in (429, "{}") }
@@ -585,6 +630,22 @@ class AppAttestationSpec: AsyncSpec {
                 expect(PasskeyStubURLProtocol.sent.count).to(equal(1))
             }
 
+            it("keep a newer key when the refusal is for the one it replaced") {
+                store.state = keptState()
+                var newer = keptState()
+                newer.keyId = "key-9"
+                PasskeyStubURLProtocol.reset { _ in
+                    // Another request's refusal has led to a new key before this answer arrives
+                    store.state = newer
+                    return (400, refusal("invalid_client_attestation", "app_changed"))
+                }
+
+                _ = try await context().send(request, using: session, audience: .auth,
+                                             isNonceRefusal: DPoPContext.isOAuthNonceRefusal)
+
+                expect(store.state?.keyId).to(equal("key-9"))
+            }
+
             it("keep the key over a refusal that isn't about the key") {
                 store.state = keptState()
                 PasskeyStubURLProtocol.reset { _ in (400, refusal("invalid_client_attestation", "passkey_origin_mismatch")) }
@@ -622,9 +683,12 @@ class AppAttestationSpec: AsyncSpec {
             var service: NativePasskeyService!
 
             /// Answers a whole sign-in. `finish` answers the finish request, by how many came before it.
-            func answerSignIn(finish: @escaping (Int) -> (Int, String) = { _ in (200, #"{"authorization_code":"code-1"}"#) }) {
+            /// `exchangeRefusal` refuses the code exchange, by how many came before it.
+            func answerSignIn(exchangeRefusal: @escaping (Int) -> (Int, String)? = { _ in nil },
+                              finish: @escaping (Int) -> (Int, String) = { _ in (200, #"{"authorization_code":"code-1"}"#) }) {
                 var idNonce = ""
                 var finishes = 0
+                var exchanges = 0
                 PasskeyStubURLProtocol.reset { sent in
                     if path(sent).hasSuffix("/.well-known/openid-configuration") { return (200, discovery) }
                     if path(sent).hasSuffix("/app_attestation/challenge") { return (200, keyChallenge) }
@@ -632,6 +696,10 @@ class AppAttestationSpec: AsyncSpec {
                         return (201, attestation(PasskeyStubURLProtocol.sent.filter { path($0).hasSuffix("/keys") }.count))
                     }
                     if path(sent).hasSuffix("/oauth2/token") {
+                        exchanges += 1
+                        if let refusal = exchangeRefusal(exchanges - 1) {
+                            return refusal
+                        }
                         return (200, #"{"access_token":"access-1","token_type":"DPoP","expires_in":3600,"refresh_token":"refresh-1","id_token":"\#(idToken(nonce: idNonce))"}"#)
                     }
                     if sent.form["auth_session"] != nil {
@@ -700,6 +768,52 @@ class AppAttestationSpec: AsyncSpec {
                 expect(keyProvider.resets).to(equal(1))
                 expect(authorizer.assertionOptions.count).to(equal(2))
                 expect(store.state?.keyId).to(equal("key-1"))
+                expect(auth.isAuthenticated()).to(beTrue())
+            }
+
+            it("attests a new key and signs in once more when the code exchange is refused over the key") {
+                store.state = keptState()
+                answerSignIn(exchangeRefusal: { earlier in
+                    earlier == 0 ? (400, refusal("invalid_client_attestation", "key_unusable")) : nil
+                })
+                let auth = makeAuth()
+
+                try await auth.loginWithPasskey(orgCode: "", lang: "", service: service)
+
+                expect(sent(to: "/oauth2/token").map { attestationHeader($0) }).to(equal(["ca-0", "ca-1"]))
+                expect(appAttest.keys).to(equal(["key-1"]))
+                expect(authorizer.assertionOptions.count).to(equal(2))
+                expect(store.state?.keyId).to(equal("key-1"))
+                expect(auth.isAuthenticated()).to(beTrue())
+            }
+
+            it("throws Kinde's reason when the code exchange is refused over the attestation") {
+                store.state = keptState()
+                answerSignIn(exchangeRefusal: { _ in (400, refusal("invalid_client_attestation", "request_malformed")) })
+                let auth = makeAuth()
+
+                let error = await thrownError { try await auth.loginWithPasskey(orgCode: "", lang: "", service: service) }
+
+                expect(error as? AppAttestationError).to(equal(.server(error: "invalid_client_attestation",
+                                                                       reason: "request_malformed",
+                                                                       description: nil,
+                                                                       statusCode: 400)))
+                expect(authorizer.assertionOptions.count).to(equal(1))
+            }
+
+            it("finishes the sign-in without an assertion when one can't be made") {
+                store.state = keptState()
+                appAttest.assertionError = NSError(domain: "test", code: 1)
+                answerSignIn()
+                let auth = makeAuth()
+
+                try await auth.loginWithPasskey(orgCode: "", lang: "", service: service)
+
+                let challenges = sent(to: "/oauth2/authorize_challenge")
+                expect(challenges.count).to(equal(2))
+                expect(challenges[1].form["app_attest_assertion"]).to(beNil())
+                expect(challenges[1].form["app_attest_client_data"]).to(beNil())
+                expect(attestationHeader(challenges[1])).to(equal("ca-0"))
                 expect(auth.isAuthenticated()).to(beTrue())
             }
 
@@ -844,6 +958,41 @@ class AppAttestationSpec: AsyncSpec {
                 expect(state.isAuthorized).to(beTrue())
                 expect(state.refreshToken).to(equal("refresh-1"))
                 expect(store.state?.keyId).to(equal("key-0"))
+            }
+        }
+
+        describe("the session kept after a sign-in") {
+            it("is replaced when the same user signs in again with bound tokens") {
+                let bearer = signedInState(tokenType: "Bearer", expiresIn: 3600, email: "jo@example.com")
+                let bound = signedInState(tokenType: "DPoP", expiresIn: 3600, email: "jo@example.com")
+                let repository = InMemoryAuthStateRepository(state: bearer)
+                let auth = makeAuth(repository: repository)
+
+                auth.authorizationFlowCallback(then: { _ in })(bound, nil)
+
+                expect(repository.state).to(beIdenticalTo(bound))
+            }
+
+            it("is kept when the same user signs in again with tokens bound the same way") {
+                let first = signedInState(tokenType: "DPoP", expiresIn: 3600, email: "jo@example.com")
+                let second = signedInState(tokenType: "DPoP", expiresIn: 3600, email: "jo@example.com")
+                let repository = InMemoryAuthStateRepository(state: first)
+                let auth = makeAuth(repository: repository)
+
+                auth.authorizationFlowCallback(then: { _ in })(second, nil)
+
+                expect(repository.state).to(beIdenticalTo(first))
+            }
+
+            it("isn't overwritten by a change or an error of a session it replaced") {
+                let replaced = signedInState(tokenType: "DPoP", expiresIn: 3600)
+                let current = signedInState(tokenType: "DPoP", expiresIn: 3600)
+                let repository = InMemoryAuthStateRepository(state: current)
+
+                repository.didChange(replaced)
+                repository.authState(replaced, didEncounterAuthorizationError: NSError(domain: "test", code: 1))
+
+                expect(repository.state).to(beIdenticalTo(current))
             }
         }
 
