@@ -68,10 +68,12 @@ final class KeychainDPoPKeyProvider: DPoPKeyProviding {
         if let cached = cached {
             return cached
         }
-        if let stored = read(), let key = try? Self.restore(stored) {
+        // A key that can't be read just now is still there: only a missing key is made
+        if let stored = try read(), let key = try? Self.restore(stored) {
             cached = key
             return key
         }
+        // No key yet, or one whose stored form can't be used any more, which no later attempt would change
         let (key, representation) = try Self.create()
         try store(representation)
         cached = key
@@ -114,15 +116,23 @@ final class KeychainDPoPKeyProvider: DPoPKeyProviding {
                 kSecAttrSynchronizable as String: false]
     }
 
-    private func read() -> Data? {
+    /// - Returns: The stored key, or `nil` when there is none
+    private func read() throws -> Data? {
         var query = self.query
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnData as String] = true
         var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else {
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        switch status {
+        case errSecSuccess:
+            return result as? Data
+        case errSecItemNotFound:
             return nil
+        default:
+            // For example before the device's first unlock. Making a new key here would replace the stored one.
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status),
+                          userInfo: [NSLocalizedDescriptionKey: "Failed to read the DPoP key"])
         }
-        return result as? Data
     }
 
     private func store(_ representation: Data) throws {

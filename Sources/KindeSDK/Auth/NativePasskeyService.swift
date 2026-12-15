@@ -136,10 +136,11 @@ final class NativePasskeyService {
     /// - Parameters:
     ///   - accessToken: Gives the signed-in user's current access token. It is asked for before each call,
     ///     because the token can expire while the passkey prompt is open.
-    ///   - dpop: Given when the access token is bound to the install's DPoP key
-    func registerPasskey(accessToken: () async throws -> String, dpop: DPoPContext? = nil) async throws -> RegisteredPasskey {
+    ///   - dpop: Given when the access token is bound to the install's DPoP key. It is asked for with each token.
+    func registerPasskey(accessToken: () async throws -> String,
+                         dpop: @autoclosure () -> DPoPContext? = nil) async throws -> RegisteredPasskey {
         let optionsUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/options")
-        let (optionsData, optionsResponse) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop)
+        let (optionsData, optionsResponse) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop())
         guard (200 ... 299).contains(optionsResponse.statusCode) else {
             throw Self.registrationError(data: optionsData, response: optionsResponse)
         }
@@ -178,14 +179,18 @@ final class NativePasskeyService {
                 "clientExtensionResults": [String: Any]()
             ] as [String: Any]
         ]
+        // The token and whether it is bound are asked for again: the first token can expire, and a sign-in
+        // can replace the tokens, while the passkey prompt is open
+        let verifyToken = try await accessToken()
+        let verifyDPoP = dpop()
         // An attested app also signs the passkey's challenge with its App Attest key
         var hasAppAttestAssertion = false
-        if let fields = try await dpop?.attestation?.assertionFields(challenge: challengeString) {
+        if let fields = try await verifyDPoP?.attestation?.assertionFields(challenge: challengeString) {
             body.merge(fields) { _, new in new }
             hasAppAttestAssertion = true
         }
         let verifyUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/verify")
-        let (verifyData, verifyResponse) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken(), dpop: dpop,
+        let (verifyData, verifyResponse) = try await post(url: verifyUrl, json: body, accessToken: verifyToken, dpop: verifyDPoP,
                                                           canResend: !hasAppAttestAssertion)
         guard (200 ... 299).contains(verifyResponse.statusCode) else {
             throw Self.registrationError(data: verifyData, response: verifyResponse)
