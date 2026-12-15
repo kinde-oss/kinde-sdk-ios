@@ -11,11 +11,20 @@ public struct Config: Decodable {
     let authorizationFlowTimeout: TimeInterval?
     /// Bind the user's tokens to a key that never leaves the device (DPoP). Off unless set to `true`.
     let useDPoP: Bool?
+    /// Prove to Kinde that requests come from a genuine build of the app on a real device (App Attest).
+    /// Off unless set to `true`. It binds the user's tokens as `useDPoP` does.
+    let useAppAttestation: Bool?
+
+    /// Are the user's tokens to be bound to the install's DPoP key?
+    var bindsTokens: Bool {
+        return useDPoP == true || useAppAttestation == true
+    }
     
     public init(issuer: String, clientId: String, redirectUri: String,
                 postLogoutRedirectUri: String, scope: String, audience: String?,
                 authorizationFlowTimeout: TimeInterval? = nil,
-                useDPoP: Bool? = nil) {
+                useDPoP: Bool? = nil,
+                useAppAttestation: Bool? = nil) {
         self.issuer = issuer
         self.clientId = clientId
         self.redirectUri = redirectUri
@@ -24,6 +33,7 @@ public struct Config: Decodable {
         self.audience = audience
         self.authorizationFlowTimeout = authorizationFlowTimeout
         self.useDPoP = useDPoP
+        self.useAppAttestation = useAppAttestation
     }
 
     private static let defaultAuthorizationFlowTimeout: TimeInterval = 120
@@ -115,6 +125,7 @@ public struct Config: Decodable {
                       scope: scope,
                       audience: audience,
                       authorizationFlowTimeout: timeout,
-                      useDPoP: values["UseDPoP"] as? Bool)
+                      useDPoP: values["UseDPoP"] as? Bool,
+                      useAppAttestation: values["UseAppAttestation"] as? Bool)
     }
 }

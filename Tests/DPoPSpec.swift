@@ -33,6 +33,8 @@ private struct FixedDPoPKeyProvider: DPoPKeyProviding {
     func key() throws -> DPoPKey {
         return DPoPKey(privateKey: privateKey)
     }
+
+    func reset() throws {}
 }
 
 /// A decoded DPoP proof

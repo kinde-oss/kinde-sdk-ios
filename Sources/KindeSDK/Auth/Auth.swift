@@ -41,6 +41,24 @@ public final class Auth {
     var dpopURLSession: URLSession = .shared
     let dpopRefreshLock = NSLock()
     var dpopRefreshTask: Task<Void, Error>?
+
+    // MARK: - App attestation
+
+    var appAttestProvider: AppAttestProviding = SystemAppAttestProvider()
+    var appAttestationStore = AppAttestationStore()
+    private let appAttestationLock = NSLock()
+    private var appAttestationManager: AppAttestationManager?
+    private var hasMadeAppAttestation = false
+    /// Attests the install's key, when the configuration turns app attestation on
+    var appAttestation: AppAttestationManager? {
+        appAttestationLock.lock()
+        defer { appAttestationLock.unlock() }
+        if !hasMadeAppAttestation {
+            appAttestationManager = makeAppAttestation()
+            hasMadeAppAttestation = true
+        }
+        return appAttestationManager
+    }
     
     // MARK: - Service Properties
     
@@ -494,6 +512,8 @@ public final class Auth {
     #if canImport(UIKit)
 
     private func runCurrentAuthorizationFlow(request: OIDAuthorizationRequest, viewController: UIViewController) async throws -> Bool {
+        // The install attests before the browser opens, so the tokens of this sign-in belong to an attested key
+        await prepareAppAttestation()
         return try await withCheckedThrowingContinuation { continuation in
             let resumeLock = NSLock()
             var hasResumed = false
@@ -558,7 +578,7 @@ public final class Auth {
     private func presentAuthorizationFlow(request: OIDAuthorizationRequest,
                                           viewController: UIViewController,
                                           callback: @escaping (OIDAuthState?, Error?) -> Void) -> OIDExternalUserAgentSession? {
-        guard config.useDPoP == true else {
+        guard config.bindsTokens else {
             return OIDAuthState.authState(byPresenting: request,
                                           presenting: viewController,
                                           prefersEphemeralSession: privateAuthSession,

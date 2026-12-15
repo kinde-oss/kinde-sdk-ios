@@ -3,8 +3,45 @@ import AppAuth
 // MARK: - DPoP
 extension Auth {
     var dpop: DPoPContext {
-        return DPoPContext(keyProvider: dpopKeyProvider, nonces: dpopNonceStore)
+        return DPoPContext(keyProvider: dpopKeyProvider, nonces: dpopNonceStore, attestation: appAttestation)
     }
+
+    // MARK: - App attestation
+
+    func makeAppAttestation() -> AppAttestationManager? {
+        guard config.useAppAttestation == true, let issuerUrl = config.getIssuerUrl() else {
+            return nil
+        }
+        return AppAttestationManager(
+            baseUrl: issuerUrl,
+            clientId: config.clientId,
+            provider: appAttestProvider,
+            store: appAttestationStore,
+            dpop: { [unowned self] in DPoPContext(keyProvider: self.dpopKeyProvider, nonces: self.dpopNonceStore) },
+            session: { [unowned self] in self.dpopURLSession },
+            hasBoundSession: { [unowned self] in
+                guard let authState = self.authStateRepository.state else {
+                    return false
+                }
+                return authState.isAuthorized && self.isDPoPBound(authState)
+            },
+            log: { [unowned self] in self.logger.error(message: $0) })
+    }
+
+    /// Attest a key for this install before a sign-in, unless it has one.
+    /// A failure doesn't stop the sign-in: Kinde refuses it if the application requires attestation.
+    func prepareAppAttestation() async {
+        guard let appAttestation = appAttestation else {
+            return
+        }
+        do {
+            try await appAttestation.prepare()
+        } catch {
+            logger.error(message: "Failed to attest the app: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Tokens
 
     /// Are the tokens of this state bound to the install's DPoP key?
     func isDPoPBound(_ authState: OIDAuthState) -> Bool {
@@ -81,6 +118,16 @@ extension Auth {
         dpopRefreshTask = nil
     }
 
+    /// Does a refused refresh say the session needs a newly attested key, and a new sign-in?
+    private static func needsNewAttestedKey(_ error: NSError) -> Bool {
+        let response = error.userInfo[OIDOAuthErrorResponseErrorKey] as? [String: Any]
+        guard response?["error"] as? String == "invalid_client_attestation",
+              let reason = response?["kinde_reason"] as? String else {
+            return false
+        }
+        return reason == "attestation_required" || AppAttestationRefusal.keyReasons.contains(reason)
+    }
+
     private func refreshDPoPTokens(_ authState: OIDAuthState) async throws {
         let parameters = ["Kinde-SDK": "Swift/\(SDKVersion.versionString)"]
         guard authState.refreshToken != nil,
@@ -93,7 +140,8 @@ extension Auth {
         } catch let error as NSError where error.domain == OIDOAuthTokenErrorDomain {
             logger.error(message: "Failed to refresh authentication tokens: \(error.localizedDescription)")
             // Only a refused grant ends the session. A refused proof or nonce leaves the refresh token usable.
-            if error.code == OIDErrorCodeOAuthToken.invalidGrant.rawValue {
+            // So does a session whose install has to attest a new key: its tokens stay tied to the old one.
+            if error.code == OIDErrorCodeOAuthToken.invalidGrant.rawValue || Self.needsNewAttestedKey(error) {
                 authState.update(withAuthorizationError: error)
             }
             throw error

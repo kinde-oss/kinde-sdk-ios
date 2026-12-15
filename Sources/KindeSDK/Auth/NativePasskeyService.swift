@@ -110,12 +110,20 @@ final class NativePasskeyService {
         ]
         let credentialJson = String(decoding: try JSONSerialization.data(withJSONObject: credential), as: UTF8.self)
 
-        // The finish proof carries the nonce of the start's answer
-        let (finishJson, finishStatus, finishNonce) = try await post(url: url, form: [
+        var finishForm = [
             "client_id": clientId,
             "auth_session": authSession,
             "webauthn_assertion": credentialJson
-        ], dpop: dpop, nonce: startNonce)
+        ]
+        // An attested app also signs the sign-in's nonce with its App Attest key
+        var hasAppAttestAssertion = false
+        if let startNonce = startNonce, let fields = try await dpop?.attestation?.assertionFields(challenge: startNonce) {
+            finishForm.merge(fields) { _, new in new }
+            hasAppAttestAssertion = true
+        }
+        // The finish proof carries the nonce of the start's answer
+        let (finishJson, finishStatus, finishNonce) = try await post(url: url, form: finishForm, dpop: dpop, nonce: startNonce,
+                                                                     canResend: !hasAppAttestAssertion)
         guard finishStatus == 200, let code = finishJson["authorization_code"] as? String, !code.isEmpty else {
             throw Self.signInError(json: finishJson, statusCode: finishStatus)
         }
@@ -131,9 +139,9 @@ final class NativePasskeyService {
     ///   - dpop: Given when the access token is bound to the install's DPoP key
     func registerPasskey(accessToken: () async throws -> String, dpop: DPoPContext? = nil) async throws -> RegisteredPasskey {
         let optionsUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/options")
-        let (optionsData, optionsStatus) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop)
-        guard (200 ... 299).contains(optionsStatus) else {
-            throw Self.registrationError(data: optionsData, statusCode: optionsStatus)
+        let (optionsData, optionsResponse) = try await post(url: optionsUrl, json: [:], accessToken: try await accessToken(), dpop: dpop)
+        guard (200 ... 299).contains(optionsResponse.statusCode) else {
+            throw Self.registrationError(data: optionsData, response: optionsResponse)
         }
         guard let optionsJson = Self.jsonObject(optionsData),
               let registrationSession = optionsJson["registration_session"] as? String,
@@ -142,7 +150,8 @@ final class NativePasskeyService {
               let user = publicKey["user"] as? [String: Any],
               let userId = (user["id"] as? String).flatMap(Self.base64urlDecode),
               let userName = user["name"] as? String,
-              let challenge = (publicKey["challenge"] as? String).flatMap(Self.base64urlDecode) else {
+              let challengeString = publicKey["challenge"] as? String,
+              let challenge = Self.base64urlDecode(challengeString) else {
             throw PasskeyError.invalidResponse
         }
         let options = PasskeyCreationOptions(rpId: rpId,
@@ -155,7 +164,7 @@ final class NativePasskeyService {
         let registration = try await authorizer.registration(options: options)
 
         let credentialId = Self.base64urlEncode(registration.credentialId)
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "registration_session": registrationSession,
             "credential": [
                 "id": credentialId,
@@ -169,10 +178,17 @@ final class NativePasskeyService {
                 "clientExtensionResults": [String: Any]()
             ] as [String: Any]
         ]
+        // An attested app also signs the passkey's challenge with its App Attest key
+        var hasAppAttestAssertion = false
+        if let fields = try await dpop?.attestation?.assertionFields(challenge: challengeString) {
+            body.merge(fields) { _, new in new }
+            hasAppAttestAssertion = true
+        }
         let verifyUrl = baseUrl.appendingPathComponent("account_api/v1/passkeys/registration/verify")
-        let (verifyData, verifyStatus) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken(), dpop: dpop)
-        guard (200 ... 299).contains(verifyStatus) else {
-            throw Self.registrationError(data: verifyData, statusCode: verifyStatus)
+        let (verifyData, verifyResponse) = try await post(url: verifyUrl, json: body, accessToken: try await accessToken(), dpop: dpop,
+                                                          canResend: !hasAppAttestAssertion)
+        guard (200 ... 299).contains(verifyResponse.statusCode) else {
+            throw Self.registrationError(data: verifyData, response: verifyResponse)
         }
         do {
             return try JSONDecoder().decode(RegisteredPasskey.self, from: verifyData)
@@ -183,7 +199,8 @@ final class NativePasskeyService {
 
     // MARK: - Requests
 
-    private func post(url: URL, form: [String: String], dpop: DPoPContext?, nonce: String?) async throws
+    private func post(url: URL, form: [String: String], dpop: DPoPContext?, nonce: String?,
+                      canResend: Bool = true) async throws
         -> (json: [String: Any], statusCode: Int, dpopNonce: String?) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -198,6 +215,7 @@ final class NativePasskeyService {
                                                    using: session,
                                                    audience: .auth,
                                                    nonce: nonce,
+                                                   canResend: canResend,
                                                    isNonceRefusal: DPoPContext.isOAuthNonceRefusal)
         } else {
             (data, response) = try await send(request)
@@ -205,11 +223,18 @@ final class NativePasskeyService {
         guard let json = Self.jsonObject(data) else {
             throw Self.signInError(json: [:], statusCode: response.statusCode)
         }
+        if let (error, reason) = AppAttestationRefusal.details(data, response) {
+            throw AppAttestationError.server(error: error,
+                                             reason: reason,
+                                             description: json["error_description"] as? String,
+                                             statusCode: response.statusCode)
+        }
         return (json, response.statusCode, response.value(forHTTPHeaderField: DPoPContext.nonceHeader))
     }
 
-    private func post(url: URL, json: [String: Any], accessToken: String, dpop: DPoPContext?) async throws
-        -> (data: Data, statusCode: Int) {
+    private func post(url: URL, json: [String: Any], accessToken: String, dpop: DPoPContext?,
+                      canResend: Bool = true) async throws
+        -> (data: Data, response: HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("\(dpop == nil ? "Bearer" : "DPoP") \(accessToken)", forHTTPHeaderField: "Authorization")
@@ -217,15 +242,14 @@ final class NativePasskeyService {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try JSONSerialization.data(withJSONObject: json)
         guard let dpop = dpop else {
-            let (data, response) = try await send(request)
-            return (data, response.statusCode)
+            return try await send(request)
         }
-        let (data, response) = try await dpop.send(request,
-                                                   using: session,
-                                                   audience: .accountAPI,
-                                                   accessToken: accessToken,
-                                                   isNonceRefusal: DPoPContext.isAccountAPINonceRefusal)
-        return (data, response.statusCode)
+        return try await dpop.send(request,
+                                   using: session,
+                                   audience: .accountAPI,
+                                   accessToken: accessToken,
+                                   canResend: canResend,
+                                   isNonceRefusal: DPoPContext.isAccountAPINonceRefusal)
     }
 
     private func send(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse) {
@@ -250,11 +274,17 @@ final class NativePasskeyService {
         return .server(code: error, description: json["error_description"] as? String, statusCode: statusCode)
     }
 
-    private static func registrationError(data: Data, statusCode: Int) -> PasskeyError {
+    private static func registrationError(data: Data, response: HTTPURLResponse) -> Error {
         let first = (jsonObject(data)?["errors"] as? [[String: Any]])?.first
-        return .server(code: first?["code"] as? String,
-                       description: first?["message"] as? String,
-                       statusCode: statusCode)
+        if let (error, reason) = AppAttestationRefusal.details(data, response) {
+            return AppAttestationError.server(error: error,
+                                              reason: reason,
+                                              description: first?["message"] as? String,
+                                              statusCode: response.statusCode)
+        }
+        return PasskeyError.server(code: first?["code"] as? String,
+                                   description: first?["message"] as? String,
+                                   statusCode: response.statusCode)
     }
 
     // MARK: - Encoding

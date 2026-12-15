@@ -33,29 +33,44 @@ final class DPoPNonceStore {
 struct DPoPContext {
     static let nonceHeader = "DPoP-Nonce"
 
+    static let clientAttestationHeader = "OAuth-Client-Attestation"
+
     let keyProvider: DPoPKeyProviding
     let nonces: DPoPNonceStore
+    /// When given, requests also carry the install's client attestation
+    var attestation: AppAttestationManager?
 
     /// Send a request with a proof. Every answer's `DPoP-Nonce` is kept for the next request,
     /// and a refusal over the nonce is retried once with the nonce that came with it.
+    ///
+    /// With app attestation, the request also carries the install's client attestation. A refusal of that
+    /// is retried once with a fresh one, and a key Kinde can't use any more is forgotten.
     /// - Parameters:
     ///   - nonce: The nonce to use. When `nil`, the latest nonce kept for the audience is used
     ///   - accessToken: The access token the request sends, if any
+    ///   - canResend: Pass `false` for a request whose body can't be sent twice,
+    ///     as one with an App Attest assertion. It is then never retried
     ///   - isNonceRefusal: Whether an answer refuses the request over its nonce
     func send(_ request: URLRequest,
               using session: URLSession,
               audience: DPoPNonceStore.Audience,
               nonce: String? = nil,
               accessToken: String? = nil,
+              canResend: Bool = true,
               isNonceRefusal: (Data, HTTPURLResponse) -> Bool) async throws -> (data: Data, response: HTTPURLResponse) {
         guard let url = request.url else {
             throw AuthError.invalidURL
         }
+        var clientAttestation = await attestation?.clientAttestation()
+        var hasRetriedClientAttestation = !canResend
         let key = try keyProvider.key()
         var nonce = nonce ?? nonces.nonce(for: audience)
-        var isRetry = false
+        var isRetry = !canResend
         while true {
             var request = request
+            if let clientAttestation = clientAttestation {
+                request.setValue(clientAttestation, forHTTPHeaderField: Self.clientAttestationHeader)
+            }
             request.setValue(try DPoPProof.make(key: key,
                                                 method: request.httpMethod ?? "POST",
                                                 url: url,
@@ -74,6 +89,20 @@ struct DPoPContext {
                 nonce = nextNonce
                 isRetry = true
                 continue
+            }
+            if let attestation = attestation, let refused = clientAttestation {
+                switch AppAttestationRefusal.of(data, httpResponse) {
+                case .useFresh where !hasRetriedClientAttestation:
+                    hasRetriedClientAttestation = true
+                    // Without a key any more, the request goes out once more without a client attestation
+                    clientAttestation = await attestation.clientAttestation(replacing: refused)
+                    nonce = nextNonce ?? nonce
+                    continue
+                case .keyUnusable:
+                    await attestation.forget()
+                default:
+                    break
+                }
             }
             return (data, httpResponse)
         }

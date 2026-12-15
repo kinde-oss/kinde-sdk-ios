@@ -33,6 +33,19 @@ extension Auth {
         }
         defer { endPasskeySignIn() }
 
+        do {
+            try await passkeySignIn(orgCode: orgCode, lang: lang, service: service)
+        } catch let error as AppAttestationError where error.needsNewKey && appAttestation != nil {
+            // Kinde can't use the install's key any more, or it belongs to another user of this device.
+            // The key was forgotten when the refusal arrived: attest a new one and sign in once more.
+            logger.error(message: "Signing in again with a newly attested key: \(error.localizedDescription)")
+            try await passkeySignIn(orgCode: orgCode, lang: lang, service: service)
+        }
+    }
+
+    private func passkeySignIn(orgCode: String, lang: String, service: NativePasskeyService) async throws {
+        await prepareAppAttestation()
+
         guard let issuerUrl = config.getIssuerUrl(), let redirectUrl = config.getRedirectUrl() else {
             logger.error(message: "Failed to get issuer or redirect URL")
             throw AuthError.configuration
@@ -79,7 +92,7 @@ extension Auth {
         parameters["nonce"] = nonce
 
         // With DPoP on, the whole sign-in is bound to the install's key: both requests and the code exchange
-        let dpop = config.useDPoP == true ? self.dpop : nil
+        let dpop = config.bindsTokens ? self.dpop : nil
         let authorization = try await service.authorizationCode(parameters: parameters, dpop: dpop)
 
         let authorizationResponse = OIDAuthorizationResponse(request: request,
@@ -112,6 +125,10 @@ extension Auth {
     func registerPasskey(service: NativePasskeyService) async throws -> RegisteredPasskey {
         // A bound access token is sent with the DPoP scheme and a proof
         let isBound = authStateRepository.state.map(isDPoPBound) ?? false
+        // Only a bound token can carry a client attestation
+        if isBound {
+            await prepareAppAttestation()
+        }
         return try await service.registerPasskey(accessToken: {
             try await self.getToken(desiredToken: .accessToken)
         }, dpop: isBound ? dpop : nil)
